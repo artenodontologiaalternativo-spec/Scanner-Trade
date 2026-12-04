@@ -176,6 +176,8 @@ def _registrar_resumo(linhas):
     import json as _json
     resumo = datas_do_dado(linhas)
     print("RESUMO datas " + _json.dumps(resumo, default=str), flush=True)
+    print("RESUMO amplitude " + _json.dumps(amplitude(linhas), default=str),
+          flush=True)
     viradas = [f'{d["ativo"]}:{d["sinal"].split()[-1]}:{d["preco"]:.2f}:{d["data"]}'
                for d in linhas if d["sinal"].startswith("VIROU")]
     print(f"RESUMO total={len(linhas)} viradas={len(viradas)} " +
@@ -243,6 +245,47 @@ def ping():
                    quando=CACHE["quando"].isoformat() if CACHE["quando"] else None)
 
 
+def _ler_amplitude(pct):
+    if pct >= 70:
+        return "esticado"
+    if pct >= 50:
+        return "saudavel"
+    if pct >= 30:
+        return "fraco"
+    if pct >= 20:
+        return "muito fraco"
+    return "capitulacao"
+
+
+def amplitude(linhas):
+    """Quantos papeis estao acima da propria media de 200 dias, por grupo.
+
+    E o item 1 do roteiro do Andre, que ate agora ficava sem resposta: o
+    ambiente nao se le so pelo indice, que e puxado por meia duzia de gigantes,
+    mas por quantos participantes estao do lado certo.
+
+    E tambem o parente mais proximo do NUPL que existe em bolsa. O NUPL mede
+    que fatia do mercado esta no lucro, usando o custo de cada moeda gravado na
+    blockchain. Em acao esse dado nao existe, entao o substituto possivel e
+    contar quantos papeis estao acima do proprio custo de longo prazo.
+    """
+    por_grupo = {}
+    for d in linhas:
+        if "acima_ma200" not in d:
+            continue
+        acc = por_grupo.setdefault(d.get("grupo", "?"), {"acima": 0, "total": 0})
+        acc["total"] += 1
+        if d["acima_ma200"]:
+            acc["acima"] += 1
+    saida = {}
+    for g, acc in por_grupo.items():
+        if acc["total"]:
+            pct = 100.0 * acc["acima"] / acc["total"]
+            saida[g] = {"acima": acc["acima"], "total": acc["total"],
+                        "pct": round(pct, 1), "leitura": _ler_amplitude(pct)}
+    return saida
+
+
 def datas_do_dado(linhas):
     """Resume a data do ultimo candle por grupo.
 
@@ -281,6 +324,7 @@ def rota_json():
     return jsonify(status="ok",
                    calculado_em=CACHE["quando"].strftime("%d/%m/%Y %H:%M"),
                    data_do_dado=datas_do_dado(CACHE["dados"]),
+                   amplitude=amplitude(CACHE["dados"]),
                    total=len(CACHE["dados"]), ativos=CACHE["dados"])
 
 
@@ -316,6 +360,11 @@ A pagina recarrega sozinha a cada 20 segundos.</p>{aviso}</body>""", 202
         partes.append(f'{g}: {info["data"]}{extra}')
     selo_data = "Ultimo candle — " + " · ".join(partes) if partes else "sem dados"
 
+    amp = amplitude(dados)
+    pa = [f'{g}: {i["acima"]}/{i["total"]} ({i["pct"]:.0f}% — {i["leitura"]})'
+          for g, i in sorted(amp.items())]
+    selo_amp = "Acima da MA200 — " + " · ".join(pa) if pa else ""
+
     cab = ("Ativo|Grupo|Sinal|Preco|Dia|ATR%|Stop|IFR|ADX|"
            "FR20d|FR60d|FR20s|FR60s|HiLo D|HiLo S|Vira em").split("|")
     return f"""<!doctype html><html lang=pt-br><meta charset=utf-8>
@@ -334,6 +383,7 @@ tr:hover td{{background:#15151c}} a{{color:#8ab4ff;text-decoration:none}} a:hove
 </style><body>
 <h1>Scanner — B3, EUA e cripto</h1>
 <div class=sub>{selo_data}</div>
+<div class=sub>{selo_amp}</div>
 <div class=sub>Calculado em {CACHE["quando"].strftime("%d/%m/%Y as %H:%M")} (Brasilia) · {len(dados)} ativos ·
 HiLo 5 · ADX 14,14 · IFR 9 · FR contra IBOV / SPX / BTC</div>
 <div class=nav><a href="/">Todos</a><a href="/?grupo=B3">B3</a><a href="/?grupo=EUA">EUA</a>
