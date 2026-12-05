@@ -441,7 +441,9 @@ def pagina_opcoes():
             f'<td>{d["atr_pct"]:.1f}%</td>'
             f'<td style="background:{ce}22;color:{ce};font-weight:600">{e}</td>'
             f'<td>{o.get("pernas", "—")}</td>'
-            f'<td>{o.get("credito_min", "—")}</td>'
+            f'<td>{(str(o["vol_real"]) + "%") if o.get("vol_real") else "—"}</td>'
+            f'<td style="color:#eab308;font-weight:600">'
+            f'{(str(o["iv_minima"]) + "%") if o.get("iv_minima") else "—"}</td>'
             f'<td>{("±" + format(o["mov_esperado"], ".2f") + " (" + format(o["mov_pct"], ".1f") + "%)") if o.get("mov_esperado") else "—"}</td>'
             f'<td class=g>{o["motivo"]}</td></tr>')
 
@@ -463,7 +465,7 @@ def pagina_opcoes():
                  else "sem data de candle")
 
     cab = ("Ativo|Preco|Sinal|Vol|Rank|ATR%|Estrategia|Pernas|"
-           "Cred. min|Mov. esperado|Por que").split("|")
+           "Vol real|IV min p/ vender|Mov. esperado|Por que").split("|")
     return f"""<!doctype html><html lang=pt-br><meta charset=utf-8>
 <meta name=viewport content="width=device-width,initial-scale=1">
 <title>Opcoes B3 — Scanner</title><style>
@@ -488,7 +490,10 @@ calculado em {CACHE["quando"].strftime("%d/%m/%Y as %H:%M")} (Brasilia)</div>
 <div class=aviso><b>Leia antes:</b> {op.AVISO}</div>
 <div class=wrap><table><tr>{''.join(f'<th>{h}</th>' for h in cab)}</tr>
 {''.join(linhas)}</table></div>
-<div class=sub style="margin-top:14px">O <b>Vol</b> e o rank da volatilidade
+<div class=sub style="margin-top:14px"><b>IV min p/ vender</b> e a
+volatilidade realizada com 15% de margem: so vale vender se a implicita no
+opcoes.net.br estiver ACIMA desse numero. Abaixo dele voce estaria vendendo
+volatilidade mais barata do que a acao entrega.<br>O <b>Vol</b> e o rank da volatilidade
 <b>realizada</b>: onde o ATR de hoje esta nos ultimos 12 meses do proprio papel.
 Verde acima de 60 favorece vender premio. <b>Nao e IV Rank</b> — esse so existe
 na opcao, confira no opcoes.net.br.</div>
