@@ -22,6 +22,7 @@ from flask import Flask, jsonify, request
 import diagnostico as diag
 import indicadores as ind
 import tickers as tk
+import opcoes as op
 
 app = Flask(__name__)
 
@@ -63,6 +64,16 @@ def medir(df, df_ref):
     r["atr"] = float(a.iloc[-1])
     r["atr_pct"] = float(a.iloc[-1] / c.iloc[-1] * 100)
     r["stop"] = round(float(a.iloc[-1]) * 1.5, 2)
+    # Onde a volatilidade realizada de hoje esta em relacao aos ultimos 12
+    # meses dela mesma. NAO e IV Rank (esse so existe na opcao), mas responde
+    # a mesma pergunta: esta cara ou barata para o padrao deste papel.
+    atrp = (a / c * 100).dropna()
+    if len(atrp) >= 60:
+        janela = atrp.iloc[-252:]
+        r["vol_rank"] = round(float((janela < atrp.iloc[-1]).mean() * 100), 0)
+    else:
+        r["vol_rank"] = None
+
     r["ifr"] = float(ind.ifr(c, 9).iloc[-1])
     r["adx"] = float(ind.adx(h, l, c, 14, 14).iloc[-1])
 
@@ -147,6 +158,7 @@ def rodar():
             r["referencia"] = ref_nome
             r["sinal"], r["nota"] = classificar(r)
             r["tradingview"] = link_tv(nome, grupo)
+            r["opcoes"] = op.sugerir(r)
             linhas.append(r)
     linhas.sort(key=lambda x: -x["nota"])
     return linhas
@@ -221,10 +233,11 @@ def _registrar_resumo(linhas):
                 f'{d["fr20s"]:.1f};{d["fr60s"]:.1f};'
                 f'{1 if d["acima_ma200"] else 0};{1 if d["acima_ema20"] else 0};'
                 f'{d["hilo_d"][0]};{d["hilo_s"][0]};'
-                f'{1 if d["virou_hoje"] else 0}')
+                f'{1 if d["virou_hoje"] else 0};'
+                f'{"" if d.get("vol_rank") is None else int(d["vol_rank"])}')
 
     campos = ("ativo;grupo;sinal;data;preco;var;atr;adx;adxs;ifr;"
-              "fr20d;fr60d;fr20s;fr60s;ma200;ema20;hd;hs;virou")
+              "fr20d;fr60d;fr20s;fr60s;ma200;ema20;hd;hs;virou;volrank")
     print(f"DUMP campos {campos}", flush=True)
     print(f"DUMP total {len(linhas)}", flush=True)
     for i in range(0, len(linhas), 28):
@@ -362,6 +375,63 @@ def datas_do_dado(linhas):
 def rota_diagnostico():
     """Sonda as fontes de dados de dentro do Render. So para depuracao."""
     return jsonify(diag.rodar_tudo())
+
+
+@app.route("/opcoes")
+def pagina_opcoes():
+    """Sugestao de estrutura por ativo da B3 com serie liquida."""
+    garantir()
+    dados = [d for d in CACHE["dados"] if d.get("opcoes")]
+    ordem = {"IRON CONDOR": 0, "TRAVA DE BAIXA COM CALL": 1,
+             "VENDA DE PUT / TRAVA DE ALTA": 2, "AGUARDAR": 8, "EVITAR": 9}
+    dados.sort(key=lambda d: (ordem.get(d["opcoes"]["estrategia"], 5),
+                              -(d.get("vol_rank") or 0)))
+    if request.args.get("formato") == "json":
+        return jsonify(aviso=op.AVISO, ativos=[
+            {"ativo": d["ativo"], "preco": d["preco"], "sinal": d["sinal"],
+             "vol_rank": d.get("vol_rank"), "atr_pct": round(d["atr_pct"], 2),
+             **d["opcoes"]} for d in dados])
+
+    linhas = []
+    for d in dados:
+        o = d["opcoes"]
+        vr = d.get("vol_rank")
+        linhas.append(
+            "<tr>"
+            f"<td><b>{d['ativo']}</b></td>"
+            f"<td>{d['preco']:.2f}</td>"
+            f"<td>{d['sinal']}</td>"
+            f"<td>{'-' if vr is None else int(vr)} ({op.ler_vol_rank(vr)})</td>"
+            f"<td><b>{o['estrategia']}</b></td>"
+            f"<td>{o.get('pernas', '-')}</td>"
+            f"<td>{o.get('credito_min', '-')}</td>"
+            f"<td>{o.get('mov_esperado', '-')} ({o.get('mov_pct', '-')}%)</td>"
+            f"<td style='font-size:11px;color:#888'>{o['motivo']}</td>"
+            "</tr>")
+    venc = next((d["opcoes"].get("vencimento") for d in dados
+                 if d["opcoes"].get("vencimento")), "-")
+    dias = next((d["opcoes"].get("dias") for d in dados
+                 if d["opcoes"].get("dias")), "-")
+    return f"""<!doctype html><html lang="pt-BR"><meta charset="utf-8">
+<title>Opcoes B3 — Scanner Trade</title>
+<style>
+ body{{font-family:system-ui,sans-serif;margin:16px;background:#111;color:#eee}}
+ table{{border-collapse:collapse;width:100%;font-size:13px}}
+ th,td{{border-bottom:1px solid #333;padding:6px 8px;text-align:left}}
+ th{{color:#aaa;font-weight:600}}
+ .aviso{{background:#2a2410;border:1px solid #5a4a10;padding:10px;
+   border-radius:6px;margin:12px 0;font-size:13px;line-height:1.5}}
+ a{{color:#6cf}}
+</style>
+<h2>Opcoes B3 — vencimento {venc} ({dias} dias)</h2>
+<div class="aviso"><b>Leia antes:</b> {op.AVISO}</div>
+<table><tr><th>Ativo</th><th>Preco</th><th>Sinal</th><th>Vol Rank</th>
+<th>Estrategia</th><th>Pernas</th><th>Credito min</th><th>Mov. esperado</th>
+<th>Por que</th></tr>{''.join(linhas)}</table>
+<p style="font-size:12px;color:#888">Vol Rank e da volatilidade
+<b>realizada</b> (onde o ATR de hoje esta nos ultimos 12 meses do proprio
+papel). Nao e IV Rank. · <a href="/">voltar ao scanner</a></p>
+</html>"""
 
 
 @app.route("/json")
