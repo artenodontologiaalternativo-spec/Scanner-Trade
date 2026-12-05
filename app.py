@@ -25,12 +25,39 @@ import indicadores as ind
 import tickers as tk
 import opcoes as op
 import backtest as bt
+import brapi
 
 app = Flask(__name__)
 
 VALIDADE_HORAS = 6
 CACHE = {"dados": None, "quando": None, "rodando": False, "erro": None}
 FUSO = timezone(timedelta(hours=-3))  # horario de Brasilia
+
+# ------------------------------------------------- filtro de amplitude
+# Veio do backtest de 05/12/2026: 146.631 observacoes, fev/2023 a dez/2026.
+# Sinal de compra com amplitude abaixo de 50% (papeis do grupo acima da
+# propria MA200) teve excesso NEGATIVO em tres dos quatro anos: -1,28% em
+# 2023, -3,51% em 2025 e -1,44% em 2026. Acima de 50% foi positivo nos
+# quatro anos (+0,04%, +0,80%, +0,68%, +1,03%).
+#
+# Foi a UNICA regra que sobreviveu a quebra por ano, inclusive ao ano
+# eleitoral. O corte de ADX em 30 NAO sobreviveu (era 2024 carregando o
+# agregado sozinho) e por isso segue no painel como informacao, nunca como
+# filtro.
+#
+# O scanner nao muda a classificacao: ele MARCA e avisa. A decisao e do Andre.
+LIMITE_AMPLITUDE = 50.0
+
+# Exatamente os sinais que entraram na amostra do backtest. "COMPRA FRACA"
+# ficou fora de proposito: nao foi medida, entao nao recebe o selo.
+SINAIS_COMPRA = ("VIROU COMPRA", "VIROU COMPRA SO DIARIO", "COMPRA")
+
+REGRA_AMPLITUDE = (
+    "Backtest de 05/12/2026, 146.631 observacoes (fev/2023 a dez/2026): "
+    "sinal de compra com amplitude abaixo de 50% teve excesso NEGATIVO em "
+    "tres dos quatro anos (-1,28% em 2023, -3,51% em 2025, -1,44% em 2026), "
+    "contra positivo nos quatro anos acima de 50%. O scanner nao muda a "
+    "classificacao do sinal — so marca que ele nasceu em ambiente ruim.")
 
 
 # ----------------------------------------------------------------- coleta
@@ -177,6 +204,9 @@ def rodar():
             r["opcoes"] = op.sugerir(r)
             linhas.append(r)
     linhas.sort(key=lambda x: -x["nota"])
+    # Depois de classificar tudo: a amplitude e do GRUPO, entao so da para
+    # marcar quando a lista inteira existe.
+    marcar_amplitude(linhas)
     return linhas
 
 
@@ -219,6 +249,10 @@ def _registrar_resumo(linhas):
     print("RESUMO datas " + _json.dumps(resumo, default=str), flush=True)
     print("RESUMO amplitude " + _json.dumps(amplitude(linhas), default=str),
           flush=True)
+    filtro = resumo_filtro_amplitude(linhas)
+    print("RESUMO filtro_amplitude " + _json.dumps(
+        {"limite_pct": filtro["limite_pct"],
+         "por_grupo": filtro["por_grupo"]}, default=str), flush=True)
     def _ficha(d):
         """Uma linha com tudo que o metodo pede para julgar o sinal."""
         return (f'{d["ativo"]}|{d["grupo"]}|{d["sinal"]}|{d["preco"]:.2f}'
@@ -264,7 +298,10 @@ def _registrar_resumo(linhas):
         for d in linhas:
             if d["ativo"] == g:
                 print(f'RESUMO amostra {g} preco={d["preco"]:.2f} '
-                      f'var={d["var_dia"]:+.2f}% data={d["data"]}', flush=True)
+                      f'var={d["var_dia"]:+.2f}% data={d["data"]} '
+                      f'vol40={d.get("vol40")} '
+                      f'amp={d.get("amplitude_grupo")} '
+                      f'suspeita={d.get("compra_suspeita")}', flush=True)
                 break
 
 
@@ -364,6 +401,48 @@ def amplitude(linhas):
     return saida
 
 
+def marcar_amplitude(linhas):
+    """Marca os sinais de compra nascidos em amplitude fraca.
+
+    Nao reclassifica nada: acrescenta tres campos em cada ativo
+    (amplitude_grupo, compra_suspeita, aviso_amplitude) para a pagina e o
+    /json mostrarem o aviso. Ver LIMITE_AMPLITUDE para a origem do numero.
+    """
+    amp = amplitude(linhas)
+    for d in linhas:
+        info = amp.get(d.get("grupo"))
+        pct = info["pct"] if info else None
+        d["amplitude_grupo"] = pct
+        suspeito = bool(pct is not None and pct < LIMITE_AMPLITUDE
+                        and d.get("sinal") in SINAIS_COMPRA)
+        d["compra_suspeita"] = suspeito
+        if suspeito:
+            d["aviso_amplitude"] = (
+                f'Amplitude do grupo {d.get("grupo")} em {pct:.0f}% '
+                f'(abaixo de {LIMITE_AMPLITUDE:.0f}%). ' + REGRA_AMPLITUDE)
+        else:
+            d["aviso_amplitude"] = None
+    return amp
+
+
+def resumo_filtro_amplitude(linhas):
+    """O que o /json publica sobre o filtro, e o que vai para o log."""
+    amp = amplitude(linhas)
+    grupos = {}
+    for g, info in amp.items():
+        suspeitas = sum(1 for d in linhas
+                        if d.get("grupo") == g and d.get("compra_suspeita"))
+        grupos[g] = {"amplitude_pct": info["pct"],
+                     "leitura": info["leitura"],
+                     "abaixo_do_limite": info["pct"] < LIMITE_AMPLITUDE,
+                     "compras_suspeitas": suspeitas}
+    return {"limite_pct": LIMITE_AMPLITUDE,
+            "sinais_marcados": list(SINAIS_COMPRA),
+            "regra": REGRA_AMPLITUDE,
+            "muda_a_classificacao": False,
+            "por_grupo": grupos}
+
+
 def datas_do_dado(linhas):
     """Resume a data do ultimo candle por grupo.
 
@@ -405,6 +484,28 @@ NAV = ('<div class=nav><a href="/">Todos</a><a href="/?grupo=B3">B3</a>'
        '<a href="/?grupo=EUA">EUA</a><a href="/?grupo=CRIPTO">Cripto</a>'
        '<a href="/opcoes"><b>Opcoes B3</b></a><a href="/json">JSON</a>'
        '<a href="/?forcar=1">Recalcular</a></div>')
+
+
+def banner_amplitude(dados):
+    """Faixa de aviso quando algum grupo mostrado esta abaixo do limite.
+
+    Texto deixa claro de onde vem a regra e que ela nao reclassifica nada:
+    o scanner avisa, o Andre decide.
+    """
+    filtro = resumo_filtro_amplitude(dados)
+    fracos = [(g, i) for g, i in sorted(filtro["por_grupo"].items())
+              if i["abaixo_do_limite"]]
+    if not fracos:
+        return ""
+    partes = [f'<b>{g}</b> em {i["amplitude_pct"]:.0f}% ({i["leitura"]}) — '
+              f'{i["compras_suspeitas"]} sinal(is) de compra marcado(s)'
+              for g, i in fracos]
+    return ('<div class=aviso><b>&#9888; Compra suspeita por amplitude:</b> '
+            + ' · '.join(partes)
+            + '<br>' + REGRA_AMPLITUDE
+            + ' Marcados: ' + ', '.join(SINAIS_COMPRA)
+            + '. "COMPRA FRACA" nao entrou na amostra do backtest, '
+            'por isso nao recebe o selo.</div>')
 
 
 def _cor_vol(vr):
@@ -461,7 +562,9 @@ def _rodar_backtest():
         for g in ("B3", "EUA"):
             for linha in bt.resumir(t, g):
                 print(f"BT {g} {linha}", flush=True)
-        compras = ["VIROU COMPRA", "VIROU COMPRA SO DIARIO", "COMPRA"]
+        # Mesma lista que o filtro da pagina usa, para os dois nao
+        # divergirem: o selo tem que marcar o que o backtest mediu.
+        compras = list(SINAIS_COMPRA)
         for linha in bt.resumir_por_adx(t, compras):
             print(f"BT ADX {linha}", flush=True)
         for linha in bt.resumir_por_amplitude(t, compras):
@@ -573,6 +676,7 @@ border-radius:6px;margin:0 0 14px;font-size:12.5px;line-height:1.55;max-width:11
 calculado em {CACHE["quando"].strftime("%d/%m/%Y as %H:%M")} (Brasilia)</div>
 {NAV}
 <div class=aviso><b>Leia antes:</b> {op.AVISO}</div>
+{banner_amplitude([d for d in CACHE["dados"] if d["grupo"] == "B3"])}
 <div class=wrap><table><tr>{''.join(f'<th>{h}</th>' for h in cab)}</tr>
 {''.join(linhas)}</table></div>
 <div class=sub style="margin-top:14px"><b>IV min p/ vender</b> e a
@@ -595,6 +699,7 @@ def rota_json():
                    calculado_em=CACHE["quando"].strftime("%d/%m/%Y %H:%M"),
                    data_do_dado=datas_do_dado(CACHE["dados"]),
                    amplitude=amplitude(CACHE["dados"]),
+                   filtro_amplitude=resumo_filtro_amplitude(CACHE["dados"]),
                    total=len(CACHE["dados"]), ativos=CACHE["dados"])
 
 
@@ -613,7 +718,9 @@ A pagina recarrega sozinha a cada 20 segundos.</p>{aviso}</body>""", 202
     for d in dados:
         linhas.append(
             f'<tr><td><a href="{d["tradingview"]}" target=_blank><b>{d["ativo"]}</b></a></td><td class=g>{d["grupo"]}</td>'
-            f'<td style="background:{COR[d["sinal"]]}22;color:{COR[d["sinal"]]};font-weight:600">{d["sinal"]}</td>'
+            f'<td style="background:{COR[d["sinal"]]}22;color:{COR[d["sinal"]]};font-weight:600">{d["sinal"]}'
+            + (f'<span class=susp title="{d["aviso_amplitude"]}"> &#9888;</span>'
+               if d.get("compra_suspeita") else '') + '</td>'
             f'<td>{d["preco"]:.2f}</td>' + cel(d["var_dia"]) +
             f'<td>{d["atr_pct"]:.1f}%</td><td>{d["stop"]:.2f}</td>'
             f'<td>{d["ifr"]:.0f}</td>'
@@ -650,6 +757,9 @@ position:sticky;top:0;background:#0b0b0f;white-space:nowrap}}
 td{{padding:6px 8px;border-bottom:1px solid #18181f;white-space:nowrap}}
 tr:hover td{{background:#15151c}} a{{color:#8ab4ff;text-decoration:none}} a:hover{{text-decoration:underline}} .g{{color:#6b6b75;font-size:11px}}
 .wrap{{overflow-x:auto}}
+.susp{{color:#eab308;cursor:help}}
+.aviso{{background:#1a1710;border:1px solid #3a3118;color:#d6c89a;padding:10px 12px;
+border-radius:6px;margin:0 0 14px;font-size:12.5px;line-height:1.55;max-width:1100px}}
 </style><body>
 <h1>Scanner — B3, EUA e cripto</h1>
 <div class=sub>{selo_data}</div>
@@ -657,6 +767,7 @@ tr:hover td{{background:#15151c}} a{{color:#8ab4ff;text-decoration:none}} a:hove
 <div class=sub>Calculado em {CACHE["quando"].strftime("%d/%m/%Y as %H:%M")} (Brasilia) · {len(dados)} ativos ·
 HiLo 5 · ADX 14,14 · IFR 9 · FR contra IBOV / SPX / BTC</div>
 {NAV}
+{banner_amplitude(dados)}
 <div class=wrap><table><tr>{''.join(f'<th>{h}</th>' for h in cab)}</tr>
 {''.join(linhas)}</table></div></body></html>"""
 
@@ -675,6 +786,37 @@ def _sondar_e_registrar():
         print("DIAGNOSTICO_FIM", flush=True)
     except Exception as e:
         print("DIAGNOSTICO_ERRO " + repr(e)[:300], flush=True)
+
+
+def _sondar_brapi():
+    """Busca IV ATM e IV Rank do PETR4 na brapi e escreve no log.
+
+    Roda aqui porque o ambiente local do Claude nao alcanca brapi.dev. Sem
+    token a brapi so aceita PETR4, o que basta para provar o caminho antes de
+    decidir sobre os R$ 139,99/mes do plano Pro.
+    """
+    try:
+        import json as _json
+        ativo = os.environ.get("BRAPI_ATIVO", "PETR4")
+        alvo = os.environ.get("BRAPI_VENCIMENTO", "2027-01-15")
+        print("BRAPI_INICIO " + ativo + " alvo=" + alvo, flush=True)
+        d = brapi.sondar(ativo, vencimento_alvo=alvo)
+        print("BRAPI vencimentos " + _json.dumps(d.get("vencimentos"),
+                                                 default=str)[:400], flush=True)
+        print("BRAPI usado " + str(d.get("vencimento_usado")), flush=True)
+        print("BRAPI atm " + _json.dumps(d.get("atm"), default=str),
+              flush=True)
+        print("BRAPI rank " + _json.dumps(d.get("rank"), default=str),
+              flush=True)
+        for e in d.get("erros") or []:
+            print("BRAPI erro " + str(e)[:400], flush=True)
+        print("BRAPI_FIM", flush=True)
+    except Exception as e:
+        print("BRAPI_ERRO " + repr(e)[:400], flush=True)
+
+
+if os.environ.get("SONDAR_BRAPI", "1") == "1":
+    threading.Thread(target=_sondar_brapi, daemon=True).start()
 
 
 if os.environ.get("SONDAR", "1") == "1":
