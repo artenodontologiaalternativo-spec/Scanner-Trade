@@ -159,11 +159,59 @@ def atualizar():
         CACHE["dados"] = rodar()
         CACHE["quando"] = datetime.now(FUSO)
         _registrar_resumo(CACHE["dados"])
+        guardar_historico(CACHE["dados"])
     except Exception:
         CACHE["erro"] = traceback.format_exc()[-800:]
         print("RESUMO_ERRO " + CACHE["erro"][-400:].replace("\n", " | "), flush=True)
     finally:
         CACHE["rodando"] = False
+
+
+# ------------------------------------------------------------- historico
+# O log do Render guarda ~7 dias e so registra viradas, entao nao da para
+# medir a eficiencia do metodo. Cada rodada grava o retrato inteiro dos 168
+# ativos no Supabase, com a data do CANDLE como chave (nao a data da rodada).
+# Duplicata e ignorada: a primeira gravacao daquele pregao vale.
+SUPA_URL = os.environ.get("SUPABASE_URL", "").rstrip("/")
+SUPA_KEY = os.environ.get("SUPABASE_KEY", "")
+
+CAMPOS_HIST = ("ativo", "grupo", "sinal", "preco", "var_dia", "atr_pct",
+               "adx", "adx_s", "ifr", "fr20d", "fr60d", "fr20s", "fr60s",
+               "acima_ma200", "acima_ema20", "hilo_d", "hilo_s", "virou_hoje")
+
+
+def guardar_historico(linhas):
+    """Envia o retrato do dia para o Supabase. Nunca derruba o calculo."""
+    if not SUPA_URL or not SUPA_KEY:
+        print("HISTORICO desligado (falta SUPABASE_URL ou SUPABASE_KEY)",
+              flush=True)
+        return
+    import json as _json
+    import urllib.request
+    corpo = []
+    for d in linhas:
+        linha = {c: d.get(c) for c in CAMPOS_HIST}
+        linha["data_dado"] = d.get("data")
+        if linha["data_dado"]:
+            corpo.append(linha)
+    if not corpo:
+        return
+    try:
+        req = urllib.request.Request(
+            f"{SUPA_URL}/rest/v1/scanner_snapshot",
+            data=_json.dumps(corpo).encode(),
+            headers={
+                "apikey": SUPA_KEY,
+                "Authorization": f"Bearer {SUPA_KEY}",
+                "Content-Type": "application/json",
+                "Prefer": "resolution=ignore-duplicates,return=minimal",
+            },
+            method="POST")
+        with urllib.request.urlopen(req, timeout=30) as r:
+            print(f"HISTORICO gravado {len(corpo)} linhas (HTTP {r.status})",
+                  flush=True)
+    except Exception as e:
+        print(f"HISTORICO falhou: {e}", flush=True)
 
 
 def _registrar_resumo(linhas):
