@@ -164,3 +164,53 @@ def resumir_por_amplitude(t, sinais):
         linhas.append(f"AMP{faixa}|n={len(r)}|r20={r.mean():+.2f}%"
                       f"|acerto={100*(r>0).mean():.0f}%|excesso={e.mean():+.2f}%")
     return linhas
+
+
+def resumir_por_ano(t, sinais):
+    """O achado se repete fora do ano eleitoral?
+
+    2026 teve eleicao no Brasil e mexeu muito com o mercado. Se um padrao so
+    aparece em 2026, e daquele ano, nao do metodo.
+    """
+    t = t[t["sinal"].isin(sinais)].copy()
+    t["ano"] = pd.to_datetime(t["data"]).dt.year
+    linhas = []
+    for (grupo, ano), g in t.groupby(["grupo", "ano"]):
+        r, e = g["r20"].dropna(), g["e20"].dropna()
+        if len(r) < 100:
+            continue
+        linhas.append(f"{grupo}|{ano}|n={len(r)}|r20={r.mean():+.2f}%"
+                      f"|acerto={100*(r>0).mean():.0f}%|excesso={e.mean():+.2f}%")
+    return linhas
+
+
+def resumir_amplitude_por_ano(t, sinais):
+    """A regra da amplitude vale em todo ano, ou so em um?"""
+    amp = t.groupby(["grupo", "data"])["acima_ma200"].transform("mean") * 100
+    t = t.assign(amp=amp)
+    t = t[t["sinal"].isin(sinais)].copy()
+    t["ano"] = pd.to_datetime(t["data"]).dt.year
+    t["faixa"] = np.where(t["amp"] >= 50, "amp>=50", "amp<50")
+    linhas = []
+    for (ano, faixa), g in t.groupby(["ano", "faixa"]):
+        r, e = g["r20"].dropna(), g["e20"].dropna()
+        if len(r) < 100:
+            continue
+        linhas.append(f"{ano}|{faixa}|n={len(r)}|r20={r.mean():+.2f}%"
+                      f"|acerto={100*(r>0).mean():.0f}%|excesso={e.mean():+.2f}%")
+    return sorted(linhas)
+
+
+def resumir_adx_por_ano(t, sinais):
+    """O corte de ADX em 30 vale fora de 2026?"""
+    t = t[t["sinal"].isin(sinais)].copy()
+    t["ano"] = pd.to_datetime(t["data"]).dt.year
+    t["faixa"] = np.where(t["adx"] >= 30, "adx>=30", "adx<30")
+    linhas = []
+    for (ano, faixa), g in t.groupby(["ano", "faixa"]):
+        r, e = g["r20"].dropna(), g["e20"].dropna()
+        if len(r) < 100:
+            continue
+        linhas.append(f"{ano}|{faixa}|n={len(r)}|r20={r.mean():+.2f}%"
+                      f"|excesso={e.mean():+.2f}%")
+    return sorted(linhas)

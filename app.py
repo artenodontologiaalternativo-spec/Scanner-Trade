@@ -466,6 +466,12 @@ def _rodar_backtest():
             print(f"BT ADX {linha}", flush=True)
         for linha in bt.resumir_por_amplitude(t, compras):
             print(f"BT AMP {linha}", flush=True)
+        for linha in bt.resumir_por_ano(t, compras):
+            print(f"BT ANO {linha}", flush=True)
+        for linha in bt.resumir_amplitude_por_ano(t, compras):
+            print(f"BT AMPANO {linha}", flush=True)
+        for linha in bt.resumir_adx_por_ano(t, compras):
+            print(f"BT ADXANO {linha}", flush=True)
         BT["fim"] = datetime.now(FUSO).isoformat()
         print("BT FIM", flush=True)
     except Exception:
