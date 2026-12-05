@@ -591,6 +591,65 @@ def pagina_backtest():
                    como="resultado sai no log do Render com prefixo BT")
 
 
+# ------------------------------------------------------------- IV lida fora
+# O Render nao alcanca o navegador do Andre, entao quem le o opcoes.net.br e o
+# Claude, sob demanda, gravando em scanner_iv no Supabase. Aqui o scanner so
+# LE. A leitura nunca pode travar a pagina: timeout curto, cache e, em
+# qualquer falha, a pagina segue sem IV em vez de quebrar.
+IV_CACHE = {"dados": {}, "quando": None}
+IV_VALIDADE = timedelta(minutes=10)
+
+
+def ler_iv():
+    """Devolve {ativo: linha} do Supabase, ou {} se nao der."""
+    agora = datetime.now(FUSO)
+    if IV_CACHE["quando"] and agora - IV_CACHE["quando"] < IV_VALIDADE:
+        return IV_CACHE["dados"]
+    if not SUPA_URL or not SUPA_KEY:
+        return IV_CACHE["dados"]
+    try:
+        import requests
+        r = requests.get(
+            f"{SUPA_URL}/rest/v1/scanner_iv?select=*",
+            headers={"apikey": SUPA_KEY, "Authorization": f"Bearer {SUPA_KEY}"},
+            timeout=(4, 8))
+        if r.status_code < 300:
+            IV_CACHE["dados"] = {x["ativo"]: x for x in r.json()}
+            IV_CACHE["quando"] = agora
+            print(f"IV lida: {len(IV_CACHE['dados'])} ativos", flush=True)
+        else:
+            print(f"IV HTTP {r.status_code} {r.text[:150]}", flush=True)
+    except Exception as e:
+        print(f"IV falhou: {repr(e)[:150]}", flush=True)
+    return IV_CACHE["dados"]
+
+
+def veredito_iv(linha, iv_minima):
+    """Junta a regua do Andre (IV Rank) com a conta do scanner (vol40).
+
+    A regua que vale e a do opcoes.net.br, que e a da metodologia dele:
+    IV Rank acima de 80 favorece vender, abaixo de 20 favorece comprar.
+    A IV minima do scanner entra como segunda checagem, porque IV Rank alto
+    num papel de volatilidade alta ainda pode nao pagar o risco.
+    """
+    if not linha:
+        return None, "#6b6b75", "sem IV lida"
+    rk = linha.get("iv_rank_call")
+    iv = linha.get("iv_call")
+    if rk is None:
+        return None, "#6b6b75", "IV Rank ausente"
+    rk = float(rk)
+    if rk >= 80:
+        if iv is not None and iv_minima and float(iv) < iv_minima:
+            return "CUIDADO", "#eab308", (
+                f"IV Rank {rk:.0f} pede venda, mas a implicita ({float(iv):.1f}%) "
+                f"esta abaixo da minima do scanner ({iv_minima:.1f}%)")
+        return "VENDER", "#22c55e", f"IV Rank {rk:.0f} — premio caro"
+    if rk <= 20:
+        return "COMPRAR", "#3b82f6", f"IV Rank {rk:.0f} — premio barato"
+    return "NEUTRO", "#9ca3af", f"IV Rank {rk:.0f} — meio da faixa"
+
+
 @app.route("/opcoes")
 def pagina_opcoes():
     """Sugestao de estrutura por ativo da B3 com serie liquida."""
@@ -601,15 +660,19 @@ def pagina_opcoes():
 <h2>Calculando...</h2><p>A pagina recarrega sozinha a cada 20 segundos.</p>
 </body>""", 202
 
+    ivs = ler_iv()
     dados = [d for d in CACHE["dados"] if d.get("opcoes")]
     ordem = {"IRON CONDOR": 0, "TRAVA DE BAIXA COM CALL": 1,
              "VENDA DE PUT / TRAVA DE ALTA": 2, "AGUARDAR": 8, "EVITAR": 9}
     dados.sort(key=lambda d: (ordem.get(d["opcoes"]["estrategia"], 5),
                               -(d.get("vol_rank") or 0)))
     if request.args.get("formato") == "json":
-        return jsonify(aviso=op.AVISO, ativos=[
+        return jsonify(aviso=op.AVISO, iv_lidos=len(ivs), ativos=[
             {"ativo": d["ativo"], "preco": d["preco"], "sinal": d["sinal"],
              "vol_rank": d.get("vol_rank"), "atr_pct": round(d["atr_pct"], 2),
+             "iv": ivs.get(d["ativo"]),
+             "veredito": veredito_iv(ivs.get(d["ativo"]),
+                                     d["opcoes"].get("iv_minima"))[0],
              **d["opcoes"]} for d in dados])
 
     linhas = []
@@ -619,6 +682,10 @@ def pagina_opcoes():
         ce = COR_ESTRAT.get(e, "#9ca3af")
         vr = d.get("vol_rank")
         cs = COR.get(d["sinal"], "#9ca3af")
+        li = ivs.get(d["ativo"])
+        vd, cvd, pq = veredito_iv(li, o.get("iv_minima"))
+        ivtxt = "—" if not li or li.get("iv_call") is None else f'{float(li["iv_call"]):.1f}%'
+        rktxt = "—" if not li or li.get("iv_rank_call") is None else f'{float(li["iv_rank_call"]):.0f}'
         linhas.append(
             f'<tr><td><a href="{d["tradingview"]}" target=_blank><b>{d["ativo"]}</b></a></td>'
             f'<td>{d["preco"]:.2f}</td>'
@@ -632,6 +699,10 @@ def pagina_opcoes():
             f'<td>{(str(o["vol_real"]) + "%") if o.get("vol_real") else "—"}</td>'
             f'<td style="color:#eab308;font-weight:600">'
             f'{(str(o["iv_minima"]) + "%") if o.get("iv_minima") else "—"}</td>'
+            f'<td>{ivtxt}</td>'
+            f'<td style="font-weight:600">{rktxt}</td>'
+            f'<td style="background:{cvd}22;color:{cvd};font-weight:600" '
+            f'title="{pq}">{vd or "—"}</td>'
             f'<td>{("±" + format(o["mov_esperado"], ".2f") + " (" + format(o["mov_pct"], ".1f") + "%)") if o.get("mov_esperado") else "—"}</td>'
             f'<td class=g>{o["motivo"]}</td></tr>')
 
@@ -652,8 +723,15 @@ def pagina_opcoes():
     selo_data = (f'Ultimo candle da B3: {info["data"]}' if info
                  else "sem data de candle")
 
+    if ivs:
+        dt = max((x.get("data_dado") or "") for x in ivs.values())
+        selo_iv = f"IV de {len(ivs)} papeis, pregao {dt}"
+    else:
+        selo_iv = "IV nao carregada (peca 'atualiza a IV' no chat)"
+
     cab = ("Ativo|Preco|Sinal|Vol|Rank|ATR%|Estrategia|Pernas|"
-           "Vol real|IV min p/ vender|Mov. esperado|Por que").split("|")
+           "Vol real|IV min p/ vender|IV real|IV Rank|Veredito|"
+           "Mov. esperado|Por que").split("|")
     return f"""<!doctype html><html lang=pt-br><meta charset=utf-8>
 <meta name=viewport content="width=device-width,initial-scale=1">
 <title>Opcoes B3 — Scanner</title><style>
@@ -672,7 +750,7 @@ a:hover{{text-decoration:underline}} .g{{color:#6b6b75;font-size:11px}}
 border-radius:6px;margin:0 0 14px;font-size:12.5px;line-height:1.55;max-width:1100px}}
 </style><body>
 <h1>Opcoes B3 — vencimento {cabv}</h1>
-<div class=sub>{selo_data} · {len(dados)} papeis com serie liquida ·
+<div class=sub>{selo_data} · {selo_iv} · {len(dados)} papeis com serie liquida ·
 calculado em {CACHE["quando"].strftime("%d/%m/%Y as %H:%M")} (Brasilia)</div>
 {NAV}
 <div class=aviso><b>Leia antes:</b> {op.AVISO}</div>
