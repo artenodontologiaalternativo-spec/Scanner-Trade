@@ -506,7 +506,7 @@ tr:hover td{{background:#15151c}} a{{color:#8ab4ff;text-decoration:none}} a:hove
 <div class=sub>Calculado em {CACHE["quando"].strftime("%d/%m/%Y as %H:%M")} (Brasilia) · {len(dados)} ativos ·
 HiLo 5 · ADX 14,14 · IFR 9 · FR contra IBOV / SPX / BTC</div>
 <div class=nav><a href="/">Todos</a><a href="/?grupo=B3">B3</a><a href="/?grupo=EUA">EUA</a>
-<a href="/?grupo=CRIPTO">Cripto</a><a href="/json">JSON</a><a href="/?forcar=1">Recalcular</a></div>
+<a href="/?grupo=CRIPTO">Cripto</a><a href="/opcoes"><b>Opcoes B3</b></a><a href="/json">JSON</a><a href="/?forcar=1">Recalcular</a></div>
 <div class=wrap><table><tr>{''.join(f'<th>{h}</th>' for h in cab)}</tr>
 {''.join(linhas)}</table></div></body></html>"""
 
