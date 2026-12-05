@@ -24,6 +24,7 @@ import diagnostico as diag
 import indicadores as ind
 import tickers as tk
 import opcoes as op
+import backtest as bt
 
 app = Flask(__name__)
 
@@ -418,6 +419,69 @@ def _cor_vol(vr):
     return "#ef4444"
 
 
+BT = {"rodando": False, "fim": None}
+
+
+def _rodar_backtest():
+    """Reconstroi o sinal em cada data passada e mede o que veio depois.
+
+    Escreve o resultado no log, que e o canal confiavel. Roda sob demanda:
+    baixa 5 anos de 168 ativos e nao cabe no ciclo normal do scanner.
+    """
+    import traceback
+    BT["rodando"] = True
+    try:
+        partes = []
+        grupos = [("B3", tk.B3, ".SA", tk.B3_REF), ("EUA", tk.EUA, "", tk.EUA_REF)]
+        for grupo, lista, sufixo, ref_sym in grupos:
+            simbolos = [t + sufixo for t in lista]
+            baixados = baixar(list(dict.fromkeys(simbolos + [ref_sym])), periodo="5y")
+            if ref_sym not in baixados:
+                print(f"BT sem referencia para {grupo}", flush=True)
+                continue
+            df_ref = baixados[ref_sym]
+            for nome, sym in zip(lista, simbolos):
+                if sym not in baixados:
+                    continue
+                try:
+                    d = bt.serie_do_ativo(baixados[sym], df_ref, nome, grupo)
+                except Exception as e:
+                    print(f"BT falhou {nome}: {repr(e)[:120]}", flush=True)
+                    continue
+                if d is not None:
+                    partes.append(d)
+            print(f"BT {grupo}: {len(partes)} series ate agora", flush=True)
+
+        if not partes:
+            print("BT nada para consolidar", flush=True)
+            return
+        t = bt.consolidar(partes)
+        print(f"BT total linhas={len(t)} de {t['data'].min().date()} "
+              f"a {t['data'].max().date()}", flush=True)
+        for g in ("B3", "EUA"):
+            for linha in bt.resumir(t, g):
+                print(f"BT {g} {linha}", flush=True)
+        compras = ["VIROU COMPRA", "VIROU COMPRA SO DIARIO", "COMPRA"]
+        for linha in bt.resumir_por_adx(t, compras):
+            print(f"BT ADX {linha}", flush=True)
+        for linha in bt.resumir_por_amplitude(t, compras):
+            print(f"BT AMP {linha}", flush=True)
+        BT["fim"] = datetime.now(FUSO).isoformat()
+        print("BT FIM", flush=True)
+    except Exception:
+        print("BT ERRO " + traceback.format_exc()[-500:].replace("\n", " | "), flush=True)
+    finally:
+        BT["rodando"] = False
+
+
+@app.route("/backtest")
+def pagina_backtest():
+    if request.args.get("rodar") == "1" and not BT["rodando"]:
+        threading.Thread(target=_rodar_backtest, daemon=True).start()
+    return jsonify(rodando=BT["rodando"], ultimo_fim=BT["fim"],
+                   como="resultado sai no log do Render com prefixo BT")
+
+
 @app.route("/opcoes")
 def pagina_opcoes():
     """Sugestao de estrutura por ativo da B3 com serie liquida."""
@@ -609,6 +673,10 @@ def _sondar_e_registrar():
 
 if os.environ.get("SONDAR", "1") == "1":
     threading.Thread(target=_sondar_e_registrar, daemon=True).start()
+    # O backtest tambem pode comecar na partida: e o unico jeito de dispara-lo
+    # sem acesso HTTP ao site (a checagem de robots bloqueia o WebFetch).
+    if os.environ.get("RODAR_BACKTEST") == "1":
+        threading.Thread(target=_rodar_backtest, daemon=True).start()
 
 
 if __name__ == "__main__":
