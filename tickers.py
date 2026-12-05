@@ -8,9 +8,12 @@ B3 = [
     # analisados recentemente
     "BBSE3", "LREN3", "MGLU3", "EGIE3", "SANB11", "BRSR6", "B3SA3",
     # demais liquidas
-    "ABEV3", "PRIO3", "RENT3", "EQTL3", "RADL3", "RAIL3", "ELET3", "GGBR4",
-    "GOAU4", "CSNA3", "USIM5", "KLBN11", "CPLE6", "SBSP3", "TOTS3", "HYPE3",
-    "VIVT3", "CYRE3", "EMBJ3", "SLCE3", "CPFE3", "TIMS3", "ASAI3", "NTCO3",
+    "ABEV3", "PRIO3", "RENT3", "EQTL3", "RADL3", "RAIL3", "AXIA3", "GGBR4", "COGN3",
+    # renomeadas/fundidas: ELET3->AXIA3, NTCO3->NATU3, CPLE6->CPLE3,
+    # BRFS3+MRFG3->MBRF3. AZUL4 saiu de negociacao. Conferido 05/12/2026.
+    "MBRF3", "BRAV3",
+    "GOAU4", "CSNA3", "USIM5", "KLBN11", "CPLE3", "SBSP3", "TOTS3", "HYPE3",
+    "VIVT3", "CYRE3", "EMBJ3", "SLCE3", "CPFE3", "TIMS3", "ASAI3", "NATU3",
     # ETFs
     "BOVA11", "GOLD11", "IVVB11", "SMAL11",
 ]

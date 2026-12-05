@@ -12,10 +12,18 @@ from datetime import date, timedelta
 # Papeis da B3 com serie de opcoes liquida o bastante para estrutura de
 # 2 a 4 pernas. Fora desta lista, a sugestao nao e publicada: spread largo
 # come o ganho inteiro de uma estrutura montada em quatro pontas.
+# Conferido em 05/12/2026 contra a lista de opcoes.net.br/acoes (76 papeis
+# com serie de opcao). ELET3 e AZUL4 sairam: ELET3 virou AXIA3 e AZUL4 nao
+# negocia mais (ambas davam 404 no Yahoo, ou seja, o scanner as descartava em
+# silencio). NATU3 (ex-NTCO3), CPLE3 (ex-CPLE6), MBRF3 (BRFS3+MRFG3) e BRAV3
+# entraram.
 COM_OPCOES = {
     "PETR4", "VALE3", "BOVA11", "BBAS3", "ITUB4", "BBDC4", "B3SA3", "ABEV3",
     "MGLU3", "WEGE3", "SUZB3", "PRIO3", "CSNA3", "GGBR4", "LREN3", "RENT3",
-    "BBSE3", "CMIG4", "ELET3", "EQTL3", "USIM5", "COGN3", "AZUL4", "ASAI3",
+    "BBSE3", "CMIG4", "AXIA3", "EQTL3", "USIM5", "COGN3", "ASAI3", "NATU3",
+    "CPLE3", "MBRF3", "BRAV3", "SANB11", "EGIE3", "KLBN11", "RADL3", "RAIL3",
+    "SBSP3", "TOTS3", "HYPE3", "VIVT3", "CYRE3", "EMBJ3", "CPFE3", "TIMS3",
+    "GOAU4",
 }
 
 # Letra da serie na B3: A-L sao calls (jan-dez), M-X sao puts.
