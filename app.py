@@ -182,20 +182,25 @@ CAMPOS_HIST = ("ativo", "grupo", "sinal", "preco", "var_dia", "atr_pct",
 
 def guardar_historico(linhas):
     """Envia o retrato do dia para o Supabase. Nunca derruba o calculo."""
-    print(f"HISTORICO inicio url={'sim' if SUPA_URL else 'nao'} "
-          f"key={'sim' if SUPA_KEY else 'nao'} linhas={len(linhas)}", flush=True)
+    try:
+        _guardar(linhas)
+    except Exception as e:
+        print(f"HISTORICO erro geral: {repr(e)[:300]}", flush=True)
+
+
+def _guardar(linhas):
+    print(f"HISTORICO inicio linhas={len(linhas)}", flush=True)
     if not SUPA_URL or not SUPA_KEY:
         print("HISTORICO desligado (falta SUPABASE_URL ou SUPABASE_KEY)",
               flush=True)
         return
-    import json as _json
-    import urllib.request
+    import requests
+
     corpo = []
     for d in linhas:
         linha = {}
         for c in CAMPOS_HIST:
             v = d.get(c)
-            # numpy/pandas nao viram JSON sozinhos
             if isinstance(v, (bool, str)) or v is None:
                 linha[c] = v
             else:
@@ -210,31 +215,26 @@ def guardar_historico(linhas):
     if not corpo:
         print("HISTORICO nada para gravar", flush=True)
         return
-    # em lotes: se um falhar, os outros entram mesmo assim
+
+    url = f"{SUPA_URL}/rest/v1/scanner_snapshot?on_conflict=data_dado,ativo"
+    cab = {"apikey": SUPA_KEY,
+           "Authorization": f"Bearer {SUPA_KEY}",
+           "Content-Type": "application/json",
+           "Prefer": "resolution=ignore-duplicates,return=minimal"}
     gravadas = 0
-    for i in range(0, len(corpo), 60):
-        lote = corpo[i:i + 60]
+    for i in range(0, len(corpo), 40):
+        lote = corpo[i:i + 40]
         try:
-            req = urllib.request.Request(
-                f"{SUPA_URL}/rest/v1/scanner_snapshot",
-                data=_json.dumps(lote).encode(),
-                headers={
-                    "apikey": SUPA_KEY,
-                    "Authorization": f"Bearer {SUPA_KEY}",
-                    "Content-Type": "application/json",
-                    "Prefer": "resolution=ignore-duplicates,return=minimal",
-                },
-                method="POST")
-            with urllib.request.urlopen(req, timeout=20) as r:
+            # (conexao, leitura) separados: conexao presa nao trava a thread
+            r = requests.post(url, json=lote, headers=cab, timeout=(10, 25))
+            if r.status_code < 300:
                 gravadas += len(lote)
-                print(f"HISTORICO lote {i} ok HTTP {r.status}", flush=True)
+                print(f"HISTORICO lote {i} ok {r.status_code}", flush=True)
+            else:
+                print(f"HISTORICO lote {i} HTTP {r.status_code} "
+                      f"{r.text[:250]}", flush=True)
         except Exception as e:
-            detalhe = ""
-            try:
-                detalhe = e.read().decode()[:300]
-            except Exception:
-                detalhe = repr(e)[:300]
-            print(f"HISTORICO lote {i} falhou: {detalhe}", flush=True)
+            print(f"HISTORICO lote {i} falhou: {repr(e)[:250]}", flush=True)
     print(f"HISTORICO fim {gravadas}/{len(corpo)} linhas", flush=True)
 
 
