@@ -119,15 +119,17 @@ def sugerir(r, venc=None, hoje=None):
     atr_pct = r.get("atr_pct") or 0
     if atr_pct > 8:
         return {"estrategia": "EVITAR",
-                "vol_real": round(vol_anualizada(atr_pct), 1),
+                "vol_real": round(r.get("vol40") or vol_anualizada(atr_pct), 1),
                 "motivo": f"ATR de {atr_pct:.1f}% ao dia — volatilidade extrema"}
 
     hoje = hoje or date.today()
     venc = venc or proximo_vencimento(hoje)
     dias = (venc - hoje).days
     preco = r["preco"]
-    mov = movimento_esperado(preco, atr_pct, dias)
-    vol_real = vol_anualizada(atr_pct)
+    # vol40 (fechamento, 40 pregoes) e a medida boa; o ATR fica de reserva
+    # para papel com historico curto.
+    vol_real = r.get("vol40") or vol_anualizada(atr_pct)
+    mov = preco * (vol_real / 100.0) * ((dias / 365.0) ** 0.5)
     sinal = r.get("sinal", "")
     alta = bool(r.get("acima_ma200")) and bool(r.get("acima_ema20"))
 

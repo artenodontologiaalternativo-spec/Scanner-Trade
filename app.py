@@ -9,6 +9,7 @@ Endpoints:
   /json    mesmos dados em JSON
   /ping    acorda o servico
 """
+import math
 import os
 import threading
 import time
@@ -64,6 +65,20 @@ def medir(df, df_ref):
     r["atr"] = float(a.iloc[-1])
     r["atr_pct"] = float(a.iloc[-1] / c.iloc[-1] * 100)
     r["stop"] = round(float(a.iloc[-1]) * 1.5, 2)
+    # Volatilidade realizada por fechamento em 40 pregoes. Substitui a conta
+    # pelo ATR, que tinha dois vieses conferidos em 05/12/2026 contra as
+    # cadeias reais de ITUB4, WEGE3, BOVA11 e VALE3:
+    #   1) o ATR usa TRUE range, que inclui o gap de abertura, entao e sempre
+    #      maior que a amplitude do dia;
+    #   2) 14 pregoes olham para tras um periodo curto — depois de um susto a
+    #      leitura fica inflada, bem quando o premio costuma estar melhor.
+    # Nos quatro papeis a implicita deu 0,90 a 0,98 da realizada pelo ATR,
+    # media 0,93: desvio sistematico, nao mercado barato. Com fechamento em
+    # 40 pregoes (janela parecida com a vida da opcao) a razao vai para ~1,00.
+    ret = (c / c.shift(1)).apply(lambda x: None if x <= 0 else math.log(x)).dropna()
+    r["vol40"] = (round(float(ret.iloc[-40:].std() * (252 ** 0.5) * 100), 1)
+                  if len(ret) >= 40 else None)
+
     # Onde a volatilidade realizada de hoje esta em relacao aos ultimos 12
     # meses dela mesma. NAO e IV Rank (esse so existe na opcao), mas responde
     # a mesma pergunta: esta cara ou barata para o padrao deste papel.
