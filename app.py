@@ -30,7 +30,13 @@ import brapi
 app = Flask(__name__)
 
 VALIDADE_HORAS = 6
-CACHE = {"dados": None, "quando": None, "rodando": False, "erro": None}
+CACHE = {"dados": None, "quando": None, "rodando": False, "erro": None,
+         "vazio_em": None}
+# Quanto esperar antes de tentar de novo depois de uma rodada que nao trouxe
+# nada. Sem isso vira moto-continuo: a pagina recarrega a cada 20s, cada
+# recarga dispara uma rodada nova, cada rodada bate ~174 vezes no Yahoo — e e
+# justamente isso que mantem o bloqueio 429 de pe. Visto em 05/12/2026.
+ESPERA_VAZIO = timedelta(minutes=10)
 # Onde o recalculo esta agora. Serve para a pagina de espera parar de so
 # dizer "Calculando..." quando a fonte de dados trava: em 05/12/2026 o
 # Yahoo passou a responder 429 (limite de requisicoes) para o IP do Render
@@ -289,9 +295,19 @@ def atualizar():
     PROG["etapa"] = "comecando"
     PROG["baixados"] = 0
     try:
-        CACHE["dados"] = rodar()
-        CACHE["quando"] = datetime.now(FUSO)
-        _registrar_resumo(CACHE["dados"])
+        novos = rodar()
+        if novos:
+            CACHE["dados"] = novos
+            CACHE["quando"] = datetime.now(FUSO)
+            CACHE["vazio_em"] = None
+            _registrar_resumo(novos)
+        else:
+            # Rodada vazia nao apaga o retrato anterior: dado velho rotulado
+            # como velho vale mais que tela em branco.
+            CACHE["vazio_em"] = datetime.now(FUSO)
+            print("RESUMO rodada vazia — fonte provavelmente bloqueada; "
+                  f"nova tentativa em {ESPERA_VAZIO.seconds // 60} min",
+                  flush=True)
     except Exception:
         CACHE["erro"] = traceback.format_exc()[-800:]
         print("RESUMO_ERRO " + CACHE["erro"][-400:].replace("\n", " | "), flush=True)
@@ -388,12 +404,28 @@ def fresco():
     return (datetime.now(FUSO) - CACHE["quando"]) < timedelta(hours=VALIDADE_HORAS)
 
 
+def em_espera():
+    """Minutos que faltam para poder tentar de novo. 0 se pode tentar agora."""
+    if not CACHE["vazio_em"]:
+        return 0
+    falta = ESPERA_VAZIO - (datetime.now(FUSO) - CACHE["vazio_em"])
+    return max(0, round(falta.total_seconds() / 60, 1))
+
+
 def garantir(forcar=False):
-    """Devolve True se ha dados prontos; senao dispara o calculo em segundo plano."""
+    """Devolve True se ha dados prontos; senao dispara o calculo em segundo plano.
+
+    Respeita a espera depois de uma rodada vazia, para nao realimentar o
+    bloqueio da fonte. `forcar=1` ignora a espera, de proposito: e o botao
+    de emergencia do Andre.
+    """
     if fresco() and not forcar:
         return True
-    if not CACHE["rodando"]:
-        threading.Thread(target=atualizar, daemon=True).start()
+    if CACHE["rodando"]:
+        return False
+    if em_espera() and not forcar:
+        return False
+    threading.Thread(target=atualizar, daemon=True).start()
     return False
 
 
@@ -440,6 +472,12 @@ def texto_espera():
     """
     m = _minutos()
     if m is None:
+        falta = em_espera()
+        if falta:
+            return (f'A ultima tentativa nao trouxe nenhum papel — a fonte de '
+                    f'cotacoes esta recusando o servidor. Proxima tentativa em '
+                    f'<b>{falta:.0f} min</b>. '
+                    f'<a href="?forcar=1" style="color:#8ab4ff">tentar agora</a>')
         return "Comecando o calculo."
     base = (f'Etapa: <b>{PROG["etapa"]}</b> — {PROG["baixados"]} de '
             f'{PROG["total"]} papeis, ha {m:.0f} min.')
@@ -460,7 +498,8 @@ def ping():
     return jsonify(pronto=fresco(), rodando=CACHE["rodando"],
                    quando=CACHE["quando"].isoformat() if CACHE["quando"] else None,
                    etapa=PROG["etapa"], baixados=PROG["baixados"],
-                   total=PROG["total"], minutos=_minutos())
+                   total=PROG["total"], minutos=_minutos(),
+                   espera_min=em_espera())
 
 
 def _ler_amplitude(pct):
