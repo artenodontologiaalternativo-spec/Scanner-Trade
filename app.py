@@ -178,10 +178,26 @@ def _registrar_resumo(linhas):
     print("RESUMO datas " + _json.dumps(resumo, default=str), flush=True)
     print("RESUMO amplitude " + _json.dumps(amplitude(linhas), default=str),
           flush=True)
-    viradas = [f'{d["ativo"]}:{d["sinal"].split()[-1]}:{d["preco"]:.2f}:{d["data"]}'
-               for d in linhas if d["sinal"].startswith("VIROU")]
-    print(f"RESUMO total={len(linhas)} viradas={len(viradas)} " +
-          " ".join(viradas[:40]), flush=True)
+    def _ficha(d):
+        """Uma linha com tudo que o metodo pede para julgar o sinal."""
+        return (f'{d["ativo"]}|{d["grupo"]}|{d["sinal"]}|{d["preco"]:.2f}'
+                f'|var{d["var_dia"]:+.1f}|atr{d["atr_pct"]:.1f}'
+                f'|adx{d["adx"]:.0f}|adxs{d["adx_s"]:.0f}|ifr{d["ifr"]:.0f}'
+                f'|fr20d{d["fr20d"]:+.1f}|fr60d{d["fr60d"]:+.1f}'
+                f'|fr60s{d["fr60s"]:+.1f}'
+                f'|ma200{"S" if d["acima_ma200"] else "N"}'
+                f'|ema20{"S" if d["acima_ema20"] else "N"}'
+                f'|elef{"S" if abs(d["var_dia"]) >= 1.2 * d["atr_pct"] else "N"}')
+
+    viradas = [d for d in linhas if d["sinal"].startswith("VIROU")]
+    print(f"RESUMO total={len(linhas)} viradas={len(viradas)}", flush=True)
+    for d in viradas[:40]:
+        print("RESUMO virada " + _ficha(d), flush=True)
+    compras = [d for d in linhas
+               if d["sinal"] in ("COMPRA", "COMPRA FRACA")][:20]
+    print(f"RESUMO compras={len(compras)}", flush=True)
+    for d in compras:
+        print("RESUMO compra " + _ficha(d), flush=True)
     for g in ("BBAS3", "PETR4", "VALE3", "AAPL", "BTC-USD"):
         for d in linhas:
             if d["ativo"] == g:
