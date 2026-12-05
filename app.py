@@ -69,22 +69,48 @@ REGRA_AMPLITUDE = (
 
 
 # ----------------------------------------------------------------- coleta
-LOTE = 20   # quantos papeis por requisicao ao Yahoo
+LOTE = 10          # papeis por lote
+PRAZO_LOTE = 75    # segundos que um lote pode levar antes de ser abandonado
 
 
 def _lote(simbolos, periodo):
-    """Um lote so. Devolve {simbolo: df} e nunca levanta excecao."""
-    saida = {}
-    try:
-        dados = yf.download(
-            simbolos, period=periodo, interval="1d",
-            auto_adjust=False, progress=False, group_by="ticker",
-            threads=True, timeout=20,
-        )
-    except Exception as e:
-        print(f"BAIXA lote falhou ({len(simbolos)} papeis): {repr(e)[:160]}",
+    """Um lote so, com prazo proprio. Nunca levanta excecao, nunca pendura.
+
+    O prazo e cobrado AQUI, numa thread a parte, porque o timeout do
+    yfinance nao cobre o caminho que travou em 05/12/2026: quando o Yahoo
+    responde 429, cada requisicao cai no re-fetch de cookie/crumb, e esse
+    trecho e serializado por um lock interno com timeout proprio de 30s.
+    Vinte papeis em fila nesse estado passam de 20 minutos — foi o que
+    aconteceu, com zero papel baixado. Thread abandonada e daemon: morre
+    quando o processo morre.
+    """
+    caixa = {}
+
+    def _trabalho():
+        try:
+            caixa["dados"] = yf.download(
+                simbolos, period=periodo, interval="1d",
+                auto_adjust=False, progress=False, group_by="ticker",
+                threads=False, timeout=20,
+            )
+        except Exception as e:
+            caixa["erro"] = repr(e)[:160]
+
+    t = threading.Thread(target=_trabalho, daemon=True)
+    t.start()
+    t.join(PRAZO_LOTE)
+    if t.is_alive():
+        print(f"BAIXA lote abandonado por prazo ({len(simbolos)} papeis, "
+              f"{PRAZO_LOTE}s)", flush=True)
+        return {}
+    if "erro" in caixa:
+        print(f"BAIXA lote falhou ({len(simbolos)} papeis): {caixa['erro']}",
               flush=True)
-        return saida
+        return {}
+    dados = caixa.get("dados")
+    if dados is None:
+        return {}
+    saida = {}
     for s in simbolos:
         try:
             df = dados[s] if isinstance(dados.columns, pd.MultiIndex) else dados
@@ -99,11 +125,13 @@ def _lote(simbolos, periodo):
 def baixar(simbolos, periodo="2y"):
     """Baixa OHLC diario em lotes. auto_adjust=False para bater com o Profit.
 
-    Em lotes de 20 por dois motivos conferidos em 05/12/2026: o yfinance
-    abre uma thread por papel, entao 118 papeis de uma vez viram 118
-    requisicoes simultaneas — e foi isso que fez o Yahoo responder 429 para
-    o IP do Render. E um lote que falha nao leva embora o grupo inteiro:
-    perde-se 20 papeis, nao 118.
+    Em lotes de 10, sequencial, por um motivo so: dar ao recalculo um ponto
+    de controle a cada 10 papeis. O yfinance faz UMA requisicao por papel de
+    qualquer jeito (o lote nao junta pedidos, so limita a concorrencia), e o
+    pool dele e limitado pelo numero de nucleos, nao pelo tamanho da lista —
+    ou seja, o lote nao reduz o total de requisicoes nem era 118 de uma vez.
+    O que ele garante e que um trecho travado custa 10 papeis e 75 segundos,
+    nao o grupo inteiro e tempo indefinido.
     """
     saida = {}
     for i in range(0, len(simbolos), LOTE):
