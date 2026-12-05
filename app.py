@@ -650,6 +650,98 @@ def veredito_iv(linha, iv_minima):
     return "NEUTRO", "#9ca3af", f"IV Rank {rk:.0f} — meio da faixa"
 
 
+ESTR_CACHE = {"dados": {}, "quando": None}
+
+
+def ler_estrutura():
+    """Devolve {ativo: linha} de scanner_estrutura, ou {} se nao der.
+
+    Mesma regra do ler_iv: timeout curto, cache de 10 min e, em qualquer
+    falha, a pagina segue sem as estruturas em vez de quebrar.
+    """
+    agora = datetime.now(FUSO)
+    if ESTR_CACHE["quando"] and agora - ESTR_CACHE["quando"] < IV_VALIDADE:
+        return ESTR_CACHE["dados"]
+    if not SUPA_URL or not SUPA_KEY:
+        return ESTR_CACHE["dados"]
+    try:
+        import requests
+        r = requests.get(
+            f"{SUPA_URL}/rest/v1/scanner_estrutura?select=*",
+            headers={"apikey": SUPA_KEY, "Authorization": f"Bearer {SUPA_KEY}"},
+            timeout=(4, 8))
+        if r.status_code < 300:
+            ESTR_CACHE["dados"] = {x["ativo"]: x for x in r.json()}
+            ESTR_CACHE["quando"] = agora
+            print(f"ESTR lida: {len(ESTR_CACHE['dados'])} ativos", flush=True)
+        else:
+            print(f"ESTR HTTP {r.status_code} {r.text[:150]}", flush=True)
+    except Exception as e:
+        print(f"ESTR falhou: {repr(e)[:150]}", flush=True)
+    return ESTR_CACHE["dados"]
+
+
+def _f(v, casas=2):
+    """Numero do Supabase (vem como texto) para string, ou travessao."""
+    try:
+        return format(float(v), f".{casas}f")
+    except (TypeError, ValueError):
+        return "—"
+
+
+def bloco_estruturas(ests):
+    """Tabela de strikes REAIS lidos do opcoes.net.br.
+
+    Diferente da tabela de cima, que mostra REGIOES-ALVO calculadas pelo
+    movimento esperado. Aqui os strikes existem de verdade e o credito e o
+    que o book estava pagando. ic_pct e o credito como fracao da largura da
+    asa: abaixo de 33% a trava nao paga o risco.
+    """
+    if not ests:
+        return ('<div class=aviso style="background:#141420;border-color:#26263a;'
+                'color:#9ab">Nenhuma estrutura real carregada. Peca no chat '
+                '<b>"atualiza as estruturas"</b> para eu ler a cadeia no '
+                'opcoes.net.br e gravar os strikes aqui.</div>')
+    linhas = []
+    for a in sorted(ests, key=lambda k: -(ests[k].get("ic_pct") or 0)):
+        e = ests[a]
+        pct = e.get("ic_pct")
+        cp = "#22c55e" if (pct or 0) >= 33 else "#ef4444"
+        dentro = e.get("ic_dentro")
+        cd = "#22c55e" if (dentro or 0) >= 70 else "#eab308" if (dentro or 0) >= 60 else "#ef4444"
+        tpct = e.get("tb_pct")
+        ct = "#22c55e" if (tpct or 0) >= 33 else "#ef4444"
+        be_b = _f(float(e["ic_put"]) - float(e["ic_credito"])) if e.get("ic_put") and e.get("ic_credito") else "—"
+        be_a = _f(float(e["ic_call"]) + float(e["ic_credito"])) if e.get("ic_call") and e.get("ic_credito") else "—"
+        linhas.append(
+            f'<tr><td><b>{a}</b></td><td>{_f(e.get("spot"))}</td>'
+            f'<td>{_f(e.get("ic_put"))} / {_f(e.get("ic_call"))}</td>'
+            f'<td>{_f(e.get("ic_largura"))}</td>'
+            f'<td style="color:#22c55e;font-weight:600">{_f(e.get("ic_credito"))}</td>'
+            f'<td style="color:{cp};font-weight:600">{"—" if pct is None else str(pct) + "%"}</td>'
+            f'<td style="color:#ef4444">{_f(e.get("ic_perda"))}</td>'
+            f'<td class=g>{be_b} a {be_a}</td>'
+            f'<td style="color:{cd};font-weight:600">{"—" if dentro is None else str(dentro) + "%"}</td>'
+            f'<td>{_f(e.get("tb_vende"))} / {_f(e.get("tb_compra"))}</td>'
+            f'<td style="color:#22c55e">{_f(e.get("tb_credito"))}</td>'
+            f'<td style="color:{ct};font-weight:600">{"—" if tpct is None else str(tpct) + "%"}</td></tr>')
+    venc = next((e.get("vencimento") for e in ests.values() if e.get("vencimento")), None)
+    dt = max((e.get("data_dado") or "") for e in ests.values())
+    cab = ("Ativo|Spot|Condor: put / call|Asa|Credito|% da asa|Perda max|"
+           "Breakeven|Dentro|Trava baixa: vende / compra|Credito|% da asa").split("|")
+    return f"""<h2 style="font-size:16px;margin:26px 0 2px">Estruturas com strikes reais</h2>
+<div class=sub>Lidas da cadeia do opcoes.net.br — vencimento {venc or "?"} ·
+pregao {dt} · {len(ests)} papeis. 1 contrato = 1 acao na B3.</div>
+<div class=wrap><table><tr>{''.join(f'<th>{h}</th>' for h in cab)}</tr>
+{''.join(linhas)}</table></div>
+<div class=sub style="margin-top:10px"><b>% da asa</b> e o credito dividido
+pela largura da asa. Regra do material: abaixo de <b>33%</b> a trava nao paga
+o risco — voce arrisca 2 para ganhar 1 ou menos. <b>Dentro</b> e a chance
+estimada de o preco terminar entre os strikes vendidos; abaixo de 70% um
+condor de credito baixo tem esperanca negativa. Verde nas duas colunas ao
+mesmo tempo e o unico caso que vale montar.</div>"""
+
+
 @app.route("/opcoes")
 def pagina_opcoes():
     """Sugestao de estrutura por ativo da B3 com serie liquida."""
@@ -661,13 +753,15 @@ def pagina_opcoes():
 </body>""", 202
 
     ivs = ler_iv()
+    ests = ler_estrutura()
     dados = [d for d in CACHE["dados"] if d.get("opcoes")]
     ordem = {"IRON CONDOR": 0, "TRAVA DE BAIXA COM CALL": 1,
              "VENDA DE PUT / TRAVA DE ALTA": 2, "AGUARDAR": 8, "EVITAR": 9}
     dados.sort(key=lambda d: (ordem.get(d["opcoes"]["estrategia"], 5),
                               -(d.get("vol_rank") or 0)))
     if request.args.get("formato") == "json":
-        return jsonify(aviso=op.AVISO, iv_lidos=len(ivs), ativos=[
+        return jsonify(aviso=op.AVISO, iv_lidos=len(ivs),
+                       estruturas=ests, ativos=[
             {"ativo": d["ativo"], "preco": d["preco"], "sinal": d["sinal"],
              "vol_rank": d.get("vol_rank"), "atr_pct": round(d["atr_pct"], 2),
              "iv": ivs.get(d["ativo"]),
@@ -757,6 +851,7 @@ calculado em {CACHE["quando"].strftime("%d/%m/%Y as %H:%M")} (Brasilia)</div>
 {banner_amplitude([d for d in CACHE["dados"] if d["grupo"] == "B3"])}
 <div class=wrap><table><tr>{''.join(f'<th>{h}</th>' for h in cab)}</tr>
 {''.join(linhas)}</table></div>
+{bloco_estruturas(ests)}
 <div class=sub style="margin-top:14px"><b>IV min p/ vender</b> e a
 volatilidade realizada com 15% de margem: so vale vender se a implicita no
 opcoes.net.br estiver ACIMA desse numero. Abaixo dele voce estaria vendendo
