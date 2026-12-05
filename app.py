@@ -377,10 +377,42 @@ def rota_diagnostico():
     return jsonify(diag.rodar_tudo())
 
 
+COR_ESTRAT = {
+    "IRON CONDOR": "#eab308",
+    "TRAVA DE BAIXA COM CALL": "#ef4444",
+    "VENDA DE PUT / TRAVA DE ALTA": "#22c55e",
+    "AGUARDAR": "#9ca3af",
+    "EVITAR": "#6b7280",
+}
+
+NAV = ('<div class=nav><a href="/">Todos</a><a href="/?grupo=B3">B3</a>'
+       '<a href="/?grupo=EUA">EUA</a><a href="/?grupo=CRIPTO">Cripto</a>'
+       '<a href="/opcoes"><b>Opcoes B3</b></a><a href="/json">JSON</a>'
+       '<a href="/?forcar=1">Recalcular</a></div>')
+
+
+def _cor_vol(vr):
+    if vr is None:
+        return "#6b6b75"
+    if vr >= 80:
+        return "#22c55e"
+    if vr >= 60:
+        return "#84cc16"
+    if vr >= 40:
+        return "#9ca3af"
+    return "#ef4444"
+
+
 @app.route("/opcoes")
 def pagina_opcoes():
     """Sugestao de estrutura por ativo da B3 com serie liquida."""
     garantir()
+    if not CACHE["dados"]:
+        return """<!doctype html><meta charset=utf-8><meta http-equiv=refresh content=20>
+<body style="background:#0b0b0f;color:#e8e8ea;font-family:system-ui;padding:40px">
+<h2>Calculando...</h2><p>A pagina recarrega sozinha a cada 20 segundos.</p>
+</body>""", 202
+
     dados = [d for d in CACHE["dados"] if d.get("opcoes")]
     ordem = {"IRON CONDOR": 0, "TRAVA DE BAIXA COM CALL": 1,
              "VENDA DE PUT / TRAVA DE ALTA": 2, "AGUARDAR": 8, "EVITAR": 9}
@@ -395,43 +427,64 @@ def pagina_opcoes():
     linhas = []
     for d in dados:
         o = d["opcoes"]
+        e = o["estrategia"]
+        ce = COR_ESTRAT.get(e, "#9ca3af")
         vr = d.get("vol_rank")
+        cs = COR.get(d["sinal"], "#9ca3af")
         linhas.append(
-            "<tr>"
-            f"<td><b>{d['ativo']}</b></td>"
-            f"<td>{d['preco']:.2f}</td>"
-            f"<td>{d['sinal']}</td>"
-            f"<td>{'-' if vr is None else int(vr)} ({op.ler_vol_rank(vr)})</td>"
-            f"<td><b>{o['estrategia']}</b></td>"
-            f"<td>{o.get('pernas', '-')}</td>"
-            f"<td>{o.get('credito_min', '-')}</td>"
-            f"<td>{o.get('mov_esperado', '-')} ({o.get('mov_pct', '-')}%)</td>"
-            f"<td style='font-size:11px;color:#888'>{o['motivo']}</td>"
-            "</tr>")
+            f'<tr><td><a href="{d["tradingview"]}" target=_blank><b>{d["ativo"]}</b></a></td>'
+            f'<td>{d["preco"]:.2f}</td>'
+            f'<td style="background:{cs}22;color:{cs};font-weight:600">{d["sinal"]}</td>'
+            f'<td style="color:{_cor_vol(vr)};font-weight:600">'
+            f'{"-" if vr is None else int(vr)}</td>'
+            f'<td class=g>{op.ler_vol_rank(vr)}</td>'
+            f'<td>{d["atr_pct"]:.1f}%</td>'
+            f'<td style="background:{ce}22;color:{ce};font-weight:600">{e}</td>'
+            f'<td>{o.get("pernas", "—")}</td>'
+            f'<td>{o.get("credito_min", "—")}</td>'
+            f'<td>{("±" + format(o["mov_esperado"], ".2f") + " (" + format(o["mov_pct"], ".1f") + "%)") if o.get("mov_esperado") else "—"}</td>'
+            f'<td class=g>{o["motivo"]}</td></tr>')
+
     venc = next((d["opcoes"].get("vencimento") for d in dados
-                 if d["opcoes"].get("vencimento")), "-")
+                 if d["opcoes"].get("vencimento")), None)
     dias = next((d["opcoes"].get("dias") for d in dados
-                 if d["opcoes"].get("dias")), "-")
-    return f"""<!doctype html><html lang="pt-BR"><meta charset="utf-8">
-<title>Opcoes B3 — Scanner Trade</title>
-<style>
- body{{font-family:system-ui,sans-serif;margin:16px;background:#111;color:#eee}}
- table{{border-collapse:collapse;width:100%;font-size:13px}}
- th,td{{border-bottom:1px solid #333;padding:6px 8px;text-align:left}}
- th{{color:#aaa;font-weight:600}}
- .aviso{{background:#2a2410;border:1px solid #5a4a10;padding:10px;
-   border-radius:6px;margin:12px 0;font-size:13px;line-height:1.5}}
- a{{color:#6cf}}
-</style>
-<h2>Opcoes B3 — vencimento {venc} ({dias} dias)</h2>
-<div class="aviso"><b>Leia antes:</b> {op.AVISO}</div>
-<table><tr><th>Ativo</th><th>Preco</th><th>Sinal</th><th>Vol Rank</th>
-<th>Estrategia</th><th>Pernas</th><th>Credito min</th><th>Mov. esperado</th>
-<th>Por que</th></tr>{''.join(linhas)}</table>
-<p style="font-size:12px;color:#888">Vol Rank e da volatilidade
-<b>realizada</b> (onde o ATR de hoje esta nos ultimos 12 meses do proprio
-papel). Nao e IV Rank. · <a href="/">voltar ao scanner</a></p>
-</html>"""
+                 if d["opcoes"].get("dias")), None)
+    letras = next((f'{d["opcoes"]["letra_call"]} (call) / {d["opcoes"]["letra_put"]} (put)'
+                   for d in dados if d["opcoes"].get("letra_call")), "—")
+    cabv = (f'{venc[8:10]}/{venc[5:7]}/{venc[:4]} — {dias} dias · letras {letras}'
+            if venc else "sem vencimento calculado")
+
+    cab = ("Ativo|Preco|Sinal|Vol|Rank|ATR%|Estrategia|Pernas|"
+           "Cred. min|Mov. esperado|Por que").split("|")
+    return f"""<!doctype html><html lang=pt-br><meta charset=utf-8>
+<meta name=viewport content="width=device-width,initial-scale=1">
+<title>Opcoes B3 — Scanner</title><style>
+body{{background:#0b0b0f;color:#e8e8ea;font-family:system-ui,-apple-system,sans-serif;margin:0;padding:16px}}
+h1{{font-size:19px;margin:0 0 4px}} .sub{{color:#8a8a93;font-size:13px;margin-bottom:14px}}
+.nav a{{color:#9ab;margin-right:14px;font-size:14px;text-decoration:none}}
+.nav{{margin-bottom:12px}}
+table{{border-collapse:collapse;width:100%;font-size:13px}}
+th{{text-align:left;padding:7px 8px;color:#8a8a93;font-weight:600;border-bottom:1px solid #26262e;
+position:sticky;top:0;background:#0b0b0f;white-space:nowrap}}
+td{{padding:6px 8px;border-bottom:1px solid #18181f;white-space:nowrap}}
+tr:hover td{{background:#15151c}} a{{color:#8ab4ff;text-decoration:none}}
+a:hover{{text-decoration:underline}} .g{{color:#6b6b75;font-size:11px}}
+.wrap{{overflow-x:auto}}
+.aviso{{background:#1a1710;border:1px solid #3a3118;color:#d6c89a;padding:10px 12px;
+border-radius:6px;margin:0 0 14px;font-size:12.5px;line-height:1.55;max-width:1100px}}
+</style><body>
+<h1>Opcoes B3 — vencimento {cabv}</h1>
+<div class=sub>{len(dados)} papeis com serie liquida · calculado em
+{CACHE["quando"].strftime("%d/%m/%Y as %H:%M")} (Brasilia)</div>
+{NAV}
+<div class=aviso><b>Leia antes:</b> {op.AVISO}</div>
+<div class=wrap><table><tr>{''.join(f'<th>{h}</th>' for h in cab)}</tr>
+{''.join(linhas)}</table></div>
+<div class=sub style="margin-top:14px">O <b>Vol</b> e o rank da volatilidade
+<b>realizada</b>: onde o ATR de hoje esta nos ultimos 12 meses do proprio papel.
+Verde acima de 60 favorece vender premio. <b>Nao e IV Rank</b> — esse so existe
+na opcao, confira no opcoes.net.br.</div>
+</body></html>"""
 
 
 @app.route("/json")
@@ -505,8 +558,7 @@ tr:hover td{{background:#15151c}} a{{color:#8ab4ff;text-decoration:none}} a:hove
 <div class=sub>{selo_amp}</div>
 <div class=sub>Calculado em {CACHE["quando"].strftime("%d/%m/%Y as %H:%M")} (Brasilia) · {len(dados)} ativos ·
 HiLo 5 · ADX 14,14 · IFR 9 · FR contra IBOV / SPX / BTC</div>
-<div class=nav><a href="/">Todos</a><a href="/?grupo=B3">B3</a><a href="/?grupo=EUA">EUA</a>
-<a href="/?grupo=CRIPTO">Cripto</a><a href="/opcoes"><b>Opcoes B3</b></a><a href="/json">JSON</a><a href="/?forcar=1">Recalcular</a></div>
+{NAV}
 <div class=wrap><table><tr>{''.join(f'<th>{h}</th>' for h in cab)}</tr>
 {''.join(linhas)}</table></div></body></html>"""
 
