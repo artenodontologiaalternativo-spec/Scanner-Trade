@@ -159,7 +159,6 @@ def atualizar():
         CACHE["dados"] = rodar()
         CACHE["quando"] = datetime.now(FUSO)
         _registrar_resumo(CACHE["dados"])
-        guardar_historico(CACHE["dados"])
     except Exception:
         CACHE["erro"] = traceback.format_exc()[-800:]
         print("RESUMO_ERRO " + CACHE["erro"][-400:].replace("\n", " | "), flush=True)
@@ -178,64 +177,6 @@ SUPA_KEY = os.environ.get("SUPABASE_KEY", "")
 CAMPOS_HIST = ("ativo", "grupo", "sinal", "preco", "var_dia", "atr_pct",
                "adx", "adx_s", "ifr", "fr20d", "fr60d", "fr20s", "fr60s",
                "acima_ma200", "acima_ema20", "hilo_d", "hilo_s", "virou_hoje")
-
-
-def guardar_historico(linhas):
-    """Envia o retrato do dia para o Supabase. Nunca derruba o calculo."""
-    try:
-        _guardar(linhas)
-    except Exception as e:
-        print(f"HISTORICO erro geral: {repr(e)[:300]}", flush=True)
-
-
-def _guardar(linhas):
-    print(f"HISTORICO inicio linhas={len(linhas)}", flush=True)
-    if not SUPA_URL or not SUPA_KEY:
-        print("HISTORICO desligado (falta SUPABASE_URL ou SUPABASE_KEY)",
-              flush=True)
-        return
-    import requests
-
-    corpo = []
-    for d in linhas:
-        linha = {}
-        for c in CAMPOS_HIST:
-            v = d.get(c)
-            if isinstance(v, (bool, str)) or v is None:
-                linha[c] = v
-            else:
-                try:
-                    v = float(v)
-                    linha[c] = None if v != v else round(v, 6)
-                except (TypeError, ValueError):
-                    linha[c] = str(v)
-        linha["data_dado"] = d.get("data")
-        if linha["data_dado"]:
-            corpo.append(linha)
-    if not corpo:
-        print("HISTORICO nada para gravar", flush=True)
-        return
-
-    url = f"{SUPA_URL}/rest/v1/scanner_snapshot?on_conflict=data_dado,ativo"
-    cab = {"apikey": SUPA_KEY,
-           "Authorization": f"Bearer {SUPA_KEY}",
-           "Content-Type": "application/json",
-           "Prefer": "resolution=ignore-duplicates,return=minimal"}
-    gravadas = 0
-    for i in range(0, len(corpo), 40):
-        lote = corpo[i:i + 40]
-        try:
-            # (conexao, leitura) separados: conexao presa nao trava a thread
-            r = requests.post(url, json=lote, headers=cab, timeout=(10, 25))
-            if r.status_code < 300:
-                gravadas += len(lote)
-                print(f"HISTORICO lote {i} ok {r.status_code}", flush=True)
-            else:
-                print(f"HISTORICO lote {i} HTTP {r.status_code} "
-                      f"{r.text[:250]}", flush=True)
-        except Exception as e:
-            print(f"HISTORICO lote {i} falhou: {repr(e)[:250]}", flush=True)
-    print(f"HISTORICO fim {gravadas}/{len(corpo)} linhas", flush=True)
 
 
 def _registrar_resumo(linhas):
@@ -270,6 +211,26 @@ def _registrar_resumo(linhas):
     print(f"RESUMO compras={len(compras)}", flush=True)
     for d in compras:
         print("RESUMO compra " + _ficha(d), flush=True)
+    # Retrato completo, compacto, para o historico. O log e o unico canal
+    # que funciona dos dois lados: o Render escreve e o Claude le.
+    def _csv(d):
+        return (f'{d["ativo"]};{d["grupo"]};{d["sinal"]};{d["data"]};'
+                f'{d["preco"]:.2f};{d["var_dia"]:.2f};{d["atr_pct"]:.2f};'
+                f'{d["adx"]:.0f};{d["adx_s"]:.0f};{d["ifr"]:.0f};'
+                f'{d["fr20d"]:.1f};{d["fr60d"]:.1f};'
+                f'{d["fr20s"]:.1f};{d["fr60s"]:.1f};'
+                f'{1 if d["acima_ma200"] else 0};{1 if d["acima_ema20"] else 0};'
+                f'{d["hilo_d"][0]};{d["hilo_s"][0]};'
+                f'{1 if d["virou_hoje"] else 0}')
+
+    campos = ("ativo;grupo;sinal;data;preco;var;atr;adx;adxs;ifr;"
+              "fr20d;fr60d;fr20s;fr60s;ma200;ema20;hd;hs;virou")
+    print(f"DUMP campos {campos}", flush=True)
+    print(f"DUMP total {len(linhas)}", flush=True)
+    for i in range(0, len(linhas), 28):
+        bloco = "|".join(_csv(d) for d in linhas[i:i + 28])
+        print(f"DUMP {i // 28} {bloco}", flush=True)
+
     for g in ("BBAS3", "PETR4", "VALE3", "AAPL", "BTC-USD"):
         for d in linhas:
             if d["ativo"] == g:
