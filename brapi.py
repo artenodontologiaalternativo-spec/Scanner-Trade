@@ -123,6 +123,15 @@ def iv_atm(ativo="PETR4", vencimento=None):
             "preco_opcao": melhor.get("optionPrice"),
             "confianca": melhor.get("confidence"),
             "motivo_nulo": melhor.get("nullReason"),
+            # Os dois parametros que explicam a divergencia call/put: a
+            # Black-Scholes desconta o dividendo do preco a termo, entao um
+            # dividend yield exagerado joga a IV da call para cima e a da put
+            # para baixo, exatamente o que apareceu no PETR4.
+            "dividend_yield": melhor.get("dividendYield"),
+            "juro_livre": melhor.get("riskFreeRate"),
+            "anos_ate_vencer": melhor.get("timeToExpirationYears"),
+            "modelo": melhor.get("model"),
+            "fonte_preco": melhor.get("priceSource"),
         }
     ivs = [saida[l]["iv_pct"] for l in ("call", "put")
            if saida.get(l) and saida[l]["iv_pct"] is not None]
