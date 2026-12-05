@@ -943,7 +943,15 @@ position:sticky;top:0;background:#0b0b0f;white-space:nowrap}}
 td{{padding:6px 8px;border-bottom:1px solid #18181f;white-space:nowrap}}
 tr:hover td{{background:#15151c}} a{{color:#8ab4ff;text-decoration:none}}
 a:hover{{text-decoration:underline}} .g{{color:#6b6b75;font-size:11px}}
-.wrap{{overflow-x:auto}}
+/* A barra de rolagem lateral fica no RODAPE da div. Sem altura maxima ela
+   nasce centenas de pixels abaixo da tela e o Andre nao conseguia chegar
+   nela (05/12/2026): a tabela tem 15 colunas e nao cabe na largura. Com
+   max-height a barra fica sempre visivel, e o cabecalho sticky segura. */
+.wrap{{overflow:auto;max-height:74vh;border:1px solid #18181f;border-radius:6px}}
+.wrap::-webkit-scrollbar{{height:12px;width:12px}}
+.wrap::-webkit-scrollbar-thumb{{background:#3a3a46;border-radius:6px}}
+.wrap::-webkit-scrollbar-track{{background:#121218}}
+.dica{{color:#6b6b75;font-size:11.5px;margin:4px 0 0}}
 .aviso{{background:#1a1710;border:1px solid #3a3118;color:#d6c89a;padding:10px 12px;
 border-radius:6px;margin:0 0 14px;font-size:12.5px;line-height:1.55;max-width:1100px}}
 </style><body>
@@ -955,6 +963,8 @@ calculado em {CACHE["quando"].strftime("%d/%m/%Y as %H:%M")} (Brasilia)</div>
 {banner_amplitude([d for d in CACHE["dados"] if d["grupo"] == "B3"])}
 <div class=wrap><table><tr>{''.join(f'<th>{h}</th>' for h in cab)}</tr>
 {''.join(linhas)}</table></div>
+<p class=dica>Tabela larga: arraste para o lado dentro do quadro, ou segure
+<b>Shift</b> e role o mouse.</p>
 {bloco_estruturas(ests)}
 <div class=sub style="margin-top:14px"><b>IV min p/ vender</b> e a
 volatilidade realizada com 15% de margem: so vale vender se a implicita no
@@ -1033,7 +1043,15 @@ th{{text-align:left;padding:7px 8px;color:#8a8a93;font-weight:600;border-bottom:
 position:sticky;top:0;background:#0b0b0f;white-space:nowrap}}
 td{{padding:6px 8px;border-bottom:1px solid #18181f;white-space:nowrap}}
 tr:hover td{{background:#15151c}} a{{color:#8ab4ff;text-decoration:none}} a:hover{{text-decoration:underline}} .g{{color:#6b6b75;font-size:11px}}
-.wrap{{overflow-x:auto}}
+/* A barra de rolagem lateral fica no RODAPE da div. Sem altura maxima ela
+   nasce centenas de pixels abaixo da tela e o Andre nao conseguia chegar
+   nela (05/12/2026): a tabela tem 15 colunas e nao cabe na largura. Com
+   max-height a barra fica sempre visivel, e o cabecalho sticky segura. */
+.wrap{{overflow:auto;max-height:74vh;border:1px solid #18181f;border-radius:6px}}
+.wrap::-webkit-scrollbar{{height:12px;width:12px}}
+.wrap::-webkit-scrollbar-thumb{{background:#3a3a46;border-radius:6px}}
+.wrap::-webkit-scrollbar-track{{background:#121218}}
+.dica{{color:#6b6b75;font-size:11.5px;margin:4px 0 0}}
 .susp{{color:#eab308;cursor:help}}
 .aviso{{background:#1a1710;border:1px solid #3a3118;color:#d6c89a;padding:10px 12px;
 border-radius:6px;margin:0 0 14px;font-size:12.5px;line-height:1.55;max-width:1100px}}
@@ -1046,7 +1064,9 @@ HiLo 5 · ADX 14,14 · IFR 9 · FR contra IBOV / SPX / BTC</div>
 {NAV}
 {banner_amplitude(dados)}
 <div class=wrap><table><tr>{''.join(f'<th>{h}</th>' for h in cab)}</tr>
-{''.join(linhas)}</table></div></body></html>"""
+{''.join(linhas)}</table></div>
+<p class=dica>Tabela larga: arraste para o lado dentro do quadro, ou segure
+<b>Shift</b> e role o mouse.</p></body></html>"""
 
 
 # -------------------------------------------------------------- sonda
