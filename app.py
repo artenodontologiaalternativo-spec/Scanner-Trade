@@ -454,6 +454,14 @@ def pagina_opcoes():
     cabv = (f'{venc[8:10]}/{venc[5:7]}/{venc[:4]} — {dias} dias · letras {letras}'
             if venc else "sem vencimento calculado")
 
+    # A idade do DADO, nao a hora do calculo. Mesma licao de 26/11: dado
+    # velho tem que aparecer como velho, senao o strike sai de um preco
+    # que nao e o de agora.
+    resumo = datas_do_dado([d for d in CACHE["dados"] if d["grupo"] == "B3"])
+    info = resumo.get("B3")
+    selo_data = (f'Ultimo candle da B3: {info["data"]}' if info
+                 else "sem data de candle")
+
     cab = ("Ativo|Preco|Sinal|Vol|Rank|ATR%|Estrategia|Pernas|"
            "Cred. min|Mov. esperado|Por que").split("|")
     return f"""<!doctype html><html lang=pt-br><meta charset=utf-8>
@@ -474,8 +482,8 @@ a:hover{{text-decoration:underline}} .g{{color:#6b6b75;font-size:11px}}
 border-radius:6px;margin:0 0 14px;font-size:12.5px;line-height:1.55;max-width:1100px}}
 </style><body>
 <h1>Opcoes B3 — vencimento {cabv}</h1>
-<div class=sub>{len(dados)} papeis com serie liquida · calculado em
-{CACHE["quando"].strftime("%d/%m/%Y as %H:%M")} (Brasilia)</div>
+<div class=sub>{selo_data} · {len(dados)} papeis com serie liquida ·
+calculado em {CACHE["quando"].strftime("%d/%m/%Y as %H:%M")} (Brasilia)</div>
 {NAV}
 <div class=aviso><b>Leia antes:</b> {op.AVISO}</div>
 <div class=wrap><table><tr>{''.join(f'<th>{h}</th>' for h in cab)}</tr>
