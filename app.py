@@ -182,6 +182,8 @@ CAMPOS_HIST = ("ativo", "grupo", "sinal", "preco", "var_dia", "atr_pct",
 
 def guardar_historico(linhas):
     """Envia o retrato do dia para o Supabase. Nunca derruba o calculo."""
+    print(f"HISTORICO inicio url={'sim' if SUPA_URL else 'nao'} "
+          f"key={'sim' if SUPA_KEY else 'nao'} linhas={len(linhas)}", flush=True)
     if not SUPA_URL or not SUPA_KEY:
         print("HISTORICO desligado (falta SUPABASE_URL ou SUPABASE_KEY)",
               flush=True)
@@ -190,28 +192,50 @@ def guardar_historico(linhas):
     import urllib.request
     corpo = []
     for d in linhas:
-        linha = {c: d.get(c) for c in CAMPOS_HIST}
+        linha = {}
+        for c in CAMPOS_HIST:
+            v = d.get(c)
+            # numpy/pandas nao viram JSON sozinhos
+            if isinstance(v, (bool, str)) or v is None:
+                linha[c] = v
+            else:
+                try:
+                    v = float(v)
+                    linha[c] = None if v != v else round(v, 6)
+                except (TypeError, ValueError):
+                    linha[c] = str(v)
         linha["data_dado"] = d.get("data")
         if linha["data_dado"]:
             corpo.append(linha)
     if not corpo:
+        print("HISTORICO nada para gravar", flush=True)
         return
-    try:
-        req = urllib.request.Request(
-            f"{SUPA_URL}/rest/v1/scanner_snapshot",
-            data=_json.dumps(corpo).encode(),
-            headers={
-                "apikey": SUPA_KEY,
-                "Authorization": f"Bearer {SUPA_KEY}",
-                "Content-Type": "application/json",
-                "Prefer": "resolution=ignore-duplicates,return=minimal",
-            },
-            method="POST")
-        with urllib.request.urlopen(req, timeout=30) as r:
-            print(f"HISTORICO gravado {len(corpo)} linhas (HTTP {r.status})",
-                  flush=True)
-    except Exception as e:
-        print(f"HISTORICO falhou: {e}", flush=True)
+    # em lotes: se um falhar, os outros entram mesmo assim
+    gravadas = 0
+    for i in range(0, len(corpo), 60):
+        lote = corpo[i:i + 60]
+        try:
+            req = urllib.request.Request(
+                f"{SUPA_URL}/rest/v1/scanner_snapshot",
+                data=_json.dumps(lote).encode(),
+                headers={
+                    "apikey": SUPA_KEY,
+                    "Authorization": f"Bearer {SUPA_KEY}",
+                    "Content-Type": "application/json",
+                    "Prefer": "resolution=ignore-duplicates,return=minimal",
+                },
+                method="POST")
+            with urllib.request.urlopen(req, timeout=20) as r:
+                gravadas += len(lote)
+                print(f"HISTORICO lote {i} ok HTTP {r.status}", flush=True)
+        except Exception as e:
+            detalhe = ""
+            try:
+                detalhe = e.read().decode()[:300]
+            except Exception:
+                detalhe = repr(e)[:300]
+            print(f"HISTORICO lote {i} falhou: {detalhe}", flush=True)
+    print(f"HISTORICO fim {gravadas}/{len(corpo)} linhas", flush=True)
 
 
 def _registrar_resumo(linhas):
