@@ -31,6 +31,14 @@ app = Flask(__name__)
 
 VALIDADE_HORAS = 6
 CACHE = {"dados": None, "quando": None, "rodando": False, "erro": None}
+# Onde o recalculo esta agora. Serve para a pagina de espera parar de so
+# dizer "Calculando..." quando a fonte de dados trava: em 05/12/2026 o
+# Yahoo passou a responder 429 (limite de requisicoes) para o IP do Render
+# e o recalculo ficou 75 minutos pendurado sem nenhuma pista no log.
+PROG = {"etapa": "", "inicio": None, "baixados": 0, "total": 0}
+# Depois disso o recalculo desiste e usa o que ja baixou, em vez de ficar
+# preso para sempre numa fonte que nao responde.
+LIMITE_MIN = 12
 FUSO = timezone(timedelta(hours=-3))  # horario de Brasilia
 
 # ------------------------------------------------- filtro de amplitude
@@ -61,13 +69,22 @@ REGRA_AMPLITUDE = (
 
 
 # ----------------------------------------------------------------- coleta
-def baixar(simbolos, periodo="2y"):
-    """Baixa OHLC diario. auto_adjust=False para bater com o Profit/TradingView."""
-    dados = yf.download(
-        simbolos, period=periodo, interval="1d",
-        auto_adjust=False, progress=False, group_by="ticker", threads=True,
-    )
+LOTE = 20   # quantos papeis por requisicao ao Yahoo
+
+
+def _lote(simbolos, periodo):
+    """Um lote so. Devolve {simbolo: df} e nunca levanta excecao."""
     saida = {}
+    try:
+        dados = yf.download(
+            simbolos, period=periodo, interval="1d",
+            auto_adjust=False, progress=False, group_by="ticker",
+            threads=True, timeout=20,
+        )
+    except Exception as e:
+        print(f"BAIXA lote falhou ({len(simbolos)} papeis): {repr(e)[:160]}",
+              flush=True)
+        return saida
     for s in simbolos:
         try:
             df = dados[s] if isinstance(dados.columns, pd.MultiIndex) else dados
@@ -76,6 +93,31 @@ def baixar(simbolos, periodo="2y"):
                 saida[s] = df
         except Exception:
             continue
+    return saida
+
+
+def baixar(simbolos, periodo="2y"):
+    """Baixa OHLC diario em lotes. auto_adjust=False para bater com o Profit.
+
+    Em lotes de 20 por dois motivos conferidos em 05/12/2026: o yfinance
+    abre uma thread por papel, entao 118 papeis de uma vez viram 118
+    requisicoes simultaneas — e foi isso que fez o Yahoo responder 429 para
+    o IP do Render. E um lote que falha nao leva embora o grupo inteiro:
+    perde-se 20 papeis, nao 118.
+    """
+    saida = {}
+    for i in range(0, len(simbolos), LOTE):
+        if PROG["inicio"] and (datetime.now(FUSO) - PROG["inicio"]
+                               > timedelta(minutes=LIMITE_MIN)):
+            print(f"BAIXA prazo de {LIMITE_MIN} min estourou: segue com "
+                  f"{len(saida)} de {len(simbolos)} papeis", flush=True)
+            PROG["etapa"] = "prazo estourou, usando o que deu"
+            break
+        pedaco = simbolos[i:i + LOTE]
+        saida.update(_lote(pedaco, periodo))
+        PROG["baixados"] = len(saida)
+        print(f"BAIXA {len(saida)}/{len(simbolos)} ({PROG['etapa']})",
+              flush=True)
     return saida
 
 
@@ -185,6 +227,8 @@ def rodar():
     ]
     for grupo, lista, sufixo, ref_sym, ref_nome in grupos:
         simbolos = [t + sufixo for t in lista]
+        PROG["etapa"] = grupo
+        PROG["total"] = len(simbolos) + 1
         baixados = baixar(list(dict.fromkeys(simbolos + [ref_sym])))
         if ref_sym not in baixados:
             continue
@@ -213,6 +257,9 @@ def rodar():
 def atualizar():
     CACHE["rodando"] = True
     CACHE["erro"] = None
+    PROG["inicio"] = datetime.now(FUSO)
+    PROG["etapa"] = "comecando"
+    PROG["baixados"] = 0
     try:
         CACHE["dados"] = rodar()
         CACHE["quando"] = datetime.now(FUSO)
@@ -222,6 +269,8 @@ def atualizar():
         print("RESUMO_ERRO " + CACHE["erro"][-400:].replace("\n", " | "), flush=True)
     finally:
         CACHE["rodando"] = False
+        PROG["etapa"] = "parado"
+        PROG["inicio"] = None
 
 
 # ------------------------------------------------------------- historico
@@ -348,6 +397,30 @@ def cel(v, casas=1, pct=True):
     return f'<td style="color:{cor}">{v:+.{casas}f}{"%" if pct else ""}</td>'
 
 
+def _minutos():
+    """Quantos minutos o recalculo esta rodando. None se nao esta."""
+    if not PROG["inicio"]:
+        return None
+    return round((datetime.now(FUSO) - PROG["inicio"]).total_seconds() / 60, 1)
+
+
+def texto_espera():
+    """O que dizer na pagina de espera. Mostra a etapa e o tempo.
+
+    Sem isso a pagina diz "Calculando..." para sempre quando a fonte de
+    dados trava, e nao da para distinguir lentidao de travamento.
+    """
+    m = _minutos()
+    if m is None:
+        return "Comecando o calculo."
+    base = (f'Etapa: <b>{PROG["etapa"]}</b> — {PROG["baixados"]} de '
+            f'{PROG["total"]} papeis, ha {m:.0f} min.')
+    if m > LIMITE_MIN:
+        base += (f' <span style="color:#eab308">Passou do normal (3 a 5 min). '
+                 f'A fonte de cotacoes pode estar limitando o servidor.</span>')
+    return base
+
+
 @app.route("/robots.txt")
 def robots():
     return "User-agent: *\nAllow: /\n", 200, {"Content-Type": "text/plain"}
@@ -357,7 +430,9 @@ def robots():
 def ping():
     garantir()
     return jsonify(pronto=fresco(), rodando=CACHE["rodando"],
-                   quando=CACHE["quando"].isoformat() if CACHE["quando"] else None)
+                   quando=CACHE["quando"].isoformat() if CACHE["quando"] else None,
+                   etapa=PROG["etapa"], baixados=PROG["baixados"],
+                   total=PROG["total"], minutos=_minutos())
 
 
 def _ler_amplitude(pct):
@@ -747,9 +822,10 @@ def pagina_opcoes():
     """Sugestao de estrutura por ativo da B3 com serie liquida."""
     garantir()
     if not CACHE["dados"]:
-        return """<!doctype html><meta charset=utf-8><meta http-equiv=refresh content=20>
+        return f"""<!doctype html><meta charset=utf-8><meta http-equiv=refresh content=20>
 <body style="background:#0b0b0f;color:#e8e8ea;font-family:system-ui;padding:40px">
-<h2>Calculando...</h2><p>A pagina recarrega sozinha a cada 20 segundos.</p>
+<h2>Calculando...</h2><p>{texto_espera()}</p>
+<p style="color:#9ab">A pagina recarrega sozinha a cada 20 segundos.</p>
 </body>""", 202
 
     ivs = ler_iv()
@@ -883,8 +959,8 @@ def home():
         aviso = "<p>Erro na ultima tentativa.</p>" if CACHE["erro"] else ""
         return f"""<!doctype html><meta charset=utf-8><meta http-equiv=refresh content=20>
 <body style="background:#0b0b0f;color:#eee;font-family:system-ui;padding:40px">
-<h2>Calculando...</h2><p>Baixando cotacoes e calculando indicadores.
-A pagina recarrega sozinha a cada 20 segundos.</p>{aviso}</body>""", 202
+<h2>Calculando...</h2><p>{texto_espera()}</p>
+<p style="color:#9ab">A pagina recarrega sozinha a cada 20 segundos.</p>{aviso}</body>""", 202
 
     dados = [d for d in CACHE["dados"] if not grupo or d["grupo"] == grupo]
     linhas = []
