@@ -127,6 +127,33 @@ def iv_atm(ativo="PETR4", vencimento=None):
     ivs = [saida[l]["iv_pct"] for l in ("call", "put")
            if saida.get(l) and saida[l]["iv_pct"] is not None]
     saida["iv_atm_media_pct"] = round(sum(ivs) / len(ivs), 2) if ivs else None
+
+    # Conferencia de sanidade: no mesmo strike e no mesmo vencimento, a
+    # implicita da call e da put tem que ser praticamente igual (paridade
+    # put-call). Se divergirem muito, o numero nao serve para decidir — o
+    # fechamento de uma das pernas esta velho ou o modelo errou o dividendo.
+    # Em 05/12/2026 o PETR4 deu 39,26% na call contra 19,58% na put no strike
+    # 41,69: 19,7 pontos de diferenca. Por isso esta linha existe.
+    if saida.get("call") and saida.get("put"):
+        a, b = saida["call"]["iv_pct"], saida["put"]["iv_pct"]
+        if a is not None and b is not None:
+            saida["divergencia_call_put_pp"] = round(abs(a - b), 2)
+            saida["paridade_ok"] = abs(a - b) <= 3.0
+
+    # O sorriso em volta do dinheiro, para dizer se a divergencia e um ponto
+    # solto ou e sistematica em toda a serie.
+    perto = sorted(
+        [it for it in itens if it.get("impliedVolatility") is not None
+         and it.get("strike") is not None],
+        key=lambda it: abs(float(it["strike"]) - preco))[:12]
+    saida["sorriso"] = sorted(
+        [{"strike": round(float(it["strike"]), 2),
+          "lado": (it.get("side") or "")[:1],
+          "iv_pct": _pct(it["impliedVolatility"]),
+          "volume": it.get("volume"),
+          "aberto": it.get("openInterest"),
+          "ultimo_negocio": it.get("lastTradeDate")} for it in perto],
+        key=lambda x: (x["strike"], x["lado"]))
     return saida, None
 
 

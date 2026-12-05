@@ -804,8 +804,13 @@ def _sondar_brapi():
         print("BRAPI vencimentos " + _json.dumps(d.get("vencimentos"),
                                                  default=str)[:400], flush=True)
         print("BRAPI usado " + str(d.get("vencimento_usado")), flush=True)
-        print("BRAPI atm " + _json.dumps(d.get("atm"), default=str),
-              flush=True)
+        atm = d.get("atm") or {}
+        # O sorriso sai em linha propria: linha de log muito longa pode ser
+        # cortada e eu perderia o resto.
+        sorriso = atm.pop("sorriso", None) if isinstance(atm, dict) else None
+        print("BRAPI atm " + _json.dumps(atm, default=str), flush=True)
+        for it in (sorriso or []):
+            print("BRAPI sorriso " + _json.dumps(it, default=str), flush=True)
         print("BRAPI rank " + _json.dumps(d.get("rank"), default=str),
               flush=True)
         for e in d.get("erros") or []:
