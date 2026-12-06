@@ -31,7 +31,7 @@ app = Flask(__name__)
 
 VALIDADE_HORAS = 6
 CACHE = {"dados": None, "quando": None, "rodando": False, "erro": None,
-         "vazio_em": None}
+         "vazio_em": None, "reserva": False}
 # Quanto esperar antes de tentar de novo depois de uma rodada que nao trouxe
 # nada. Sem isso vira moto-continuo: a pagina recarrega a cada 20s, cada
 # recarga dispara uma rodada nova, cada rodada bate ~174 vezes no Yahoo — e e
@@ -300,6 +300,7 @@ def atualizar():
             CACHE["dados"] = novos
             CACHE["quando"] = datetime.now(FUSO)
             CACHE["vazio_em"] = None
+            CACHE["reserva"] = False
             _registrar_resumo(novos)
         else:
             # Rodada vazia nao apaga o retrato anterior: dado velho rotulado
@@ -308,6 +309,12 @@ def atualizar():
             print("RESUMO rodada vazia — fonte provavelmente bloqueada; "
                   f"nova tentativa em {ESPERA_VAZIO.seconds // 60} min",
                   flush=True)
+            if not CACHE["dados"]:
+                reserva = ler_snapshot()
+                if reserva:
+                    CACHE["dados"] = reserva
+                    CACHE["quando"] = datetime.now(FUSO)
+                    CACHE["reserva"] = True
     except Exception:
         CACHE["erro"] = traceback.format_exc()[-800:]
         print("RESUMO_ERRO " + CACHE["erro"][-400:].replace("\n", " | "), flush=True)
@@ -326,6 +333,7 @@ SUPA_URL = os.environ.get("SUPABASE_URL", "").rstrip("/")
 SUPA_KEY = os.environ.get("SUPABASE_KEY", "")
 
 CAMPOS_HIST = ("ativo", "grupo", "sinal", "preco", "var_dia", "atr_pct",
+               "vol40", "nota",
                "adx", "adx_s", "ifr", "fr20d", "fr60d", "fr20s", "fr60s",
                "acima_ma200", "acima_ema20", "hilo_d", "hilo_s", "virou_hoje")
 
@@ -419,14 +427,13 @@ def garantir(forcar=False):
     bloqueio da fonte. `forcar=1` ignora a espera, de proposito: e o botao
     de emergencia do Andre.
     """
-    if fresco() and not forcar:
+    pronto = fresco()
+    if pronto and not CACHE["reserva"] and not forcar:
         return True
-    if CACHE["rodando"]:
-        return False
-    if em_espera() and not forcar:
-        return False
+    if CACHE["rodando"] or (em_espera() and not forcar):
+        return pronto
     threading.Thread(target=atualizar, daemon=True).start()
-    return False
+    return pronto
 
 
 # ------------------------------------------------------------ tradingview
@@ -457,11 +464,88 @@ def cel(v, casas=1, pct=True):
     return f'<td style="color:{cor}">{v:+.{casas}f}{"%" if pct else ""}</td>'
 
 
+def ler_snapshot():
+    """Ultimo retrato gravado no Supabase, para quando o Yahoo recusar.
+
+    O scanner ja grava o retrato inteiro a cada rodada boa. Quando a fonte
+    de cotacoes bloqueia o IP do Render — aconteceu a noite toda em
+    05/12/2026 — nao ha motivo para mostrar tela em branco: o retrato do
+    ultimo pregao e exatamente o dado certo com o mercado fechado.
+
+    Devolve [] se nao der. O que volta vem rotulado: `de_reserva` em cada
+    linha, para a pagina avisar de onde veio.
+    """
+    if not SUPA_URL or not SUPA_KEY:
+        return []
+    try:
+        import requests
+        r = requests.get(
+            f"{SUPA_URL}/rest/v1/scanner_snapshot"
+            "?select=*&order=gravado_em.desc,data_dado.desc&limit=400",
+            headers={"apikey": SUPA_KEY, "Authorization": f"Bearer {SUPA_KEY}"},
+            timeout=(4, 12))
+        if r.status_code >= 300:
+            print(f"RESERVA HTTP {r.status_code} {r.text[:150]}", flush=True)
+            return []
+        brutos = r.json()
+    except Exception as e:
+        print(f"RESERVA falhou: {repr(e)[:150]}", flush=True)
+        return []
+    if not brutos:
+        return []
+    # So a gravacao mais recente. Uma linha por ativo, a primeira que vier.
+    recente = brutos[0].get("gravado_em")
+    vistos, linhas = set(), []
+    for b in brutos:
+        if b.get("gravado_em") != recente or b.get("ativo") in vistos:
+            continue
+        vistos.add(b["ativo"])
+        d = dict(b)
+        d["data"] = b.get("data_dado")
+        d["referencia"] = {"B3": "IBOV", "EUA": "SPX"}.get(b.get("grupo"), "BTC")
+        for campo in ("preco", "var_dia", "atr_pct", "adx", "adx_s", "ifr",
+                      "fr20d", "fr60d", "fr20s", "fr60s", "vol_rank", "vol40",
+                      "nota"):
+            try:
+                d[campo] = float(b[campo]) if b.get(campo) is not None else None
+            except (TypeError, ValueError):
+                d[campo] = None
+        d["nota"] = d.get("nota") or 0.0
+        d["tradingview"] = link_tv(d["ativo"], d.get("grupo", ""))
+        d["opcoes"] = op.sugerir(d)
+        d["de_reserva"] = True
+        linhas.append(d)
+    linhas.sort(key=lambda x: -x["nota"])
+    try:
+        marcar_amplitude(linhas)
+    except Exception:
+        pass
+    print(f"RESERVA retrato de {linhas[0]['data']} com {len(linhas)} ativos",
+          flush=True)
+    return linhas
+
+
 def _minutos():
     """Quantos minutos o recalculo esta rodando. None se nao esta."""
     if not PROG["inicio"]:
         return None
     return round((datetime.now(FUSO) - PROG["inicio"]).total_seconds() / 60, 1)
+
+
+def faixa_reserva():
+    """Avisa, em vermelho, que a tela esta mostrando retrato guardado."""
+    if not CACHE["reserva"] or not CACHE["dados"]:
+        return ""
+    # O retrato tem datas diferentes por grupo (a B3 fecha antes da bolsa
+    # americana), entao mostra a da B3, que e a que interessa aqui.
+    b3 = [d.get("data") for d in CACHE["dados"] if d.get("grupo") == "B3"]
+    data = (b3 or [CACHE["dados"][0].get("data", "?")])[0]
+    return ('<div class=aviso style="background:#2a1414;border-color:#5a2626;'
+            f'color:#f5b5b5"><b>Dado de reserva.</b> A fonte de cotacoes esta '
+            f'recusando o servidor, entao esta tela mostra o retrato guardado '
+            f'do pregao de <b>{data}</b>, nao o de agora. O scanner continua '
+            f'tentando atualizar sozinho. '
+            f'<a href="?forcar=1" style="color:#8ab4ff">tentar agora</a></div>')
 
 
 def texto_espera():
@@ -999,6 +1083,7 @@ border-radius:6px;margin:0 0 14px;font-size:12.5px;line-height:1.55;max-width:11
 calculado em {CACHE["quando"].strftime("%d/%m/%Y as %H:%M")} (Brasilia)</div>
 {NAV}
 <div class=aviso><b>Leia antes:</b> {op.AVISO}</div>
+{faixa_reserva()}
 {banner_amplitude([d for d in CACHE["dados"] if d["grupo"] == "B3"])}
 <div class=wrap><table><tr>{''.join(f'<th>{h}</th>' for h in cab)}</tr>
 {''.join(linhas)}</table></div>
@@ -1101,6 +1186,7 @@ border-radius:6px;margin:0 0 14px;font-size:12.5px;line-height:1.55;max-width:11
 <div class=sub>Calculado em {CACHE["quando"].strftime("%d/%m/%Y as %H:%M")} (Brasilia) · {len(dados)} ativos ·
 HiLo 5 · ADX 14,14 · IFR 9 · FR contra IBOV / SPX / BTC</div>
 {NAV}
+{faixa_reserva()}
 {banner_amplitude(dados)}
 <div class=wrap><table><tr>{''.join(f'<th>{h}</th>' for h in cab)}</tr>
 {''.join(linhas)}</table></div>
