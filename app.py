@@ -12,6 +12,7 @@ Endpoints:
 import math
 import os
 import threading
+import time as _tempo
 import time
 import traceback
 from datetime import datetime, timezone, timedelta
@@ -37,6 +38,15 @@ CACHE = {"dados": None, "quando": None, "rodando": False, "erro": None,
 # recarga dispara uma rodada nova, cada rodada bate ~174 vezes no Yahoo — e e
 # justamente isso que mantem o bloqueio 429 de pe. Visto em 05/12/2026.
 ESPERA_VAZIO = timedelta(minutes=10)
+# Duas descargas ao mesmo tempo se estrangulam: o yfinance serializa o
+# cookie/crumb num lock interno, entao a segunda fica na fila e estoura o
+# prazo sem baixar nada. Foi o que aconteceu a noite de 05/12 — o backtest
+# (5 anos, 164 ativos, RODAR_BACKTEST=1) sobe junto com o scanner a cada
+# reinicio e come a fila inteira. Agora so uma descarga por vez.
+BAIXA_LOCK = threading.Lock()
+# E so uma thread de recalculo: sem isso, duas visitas simultaneas viam
+# rodando=False ao mesmo tempo e cada uma abria a sua.
+INICIO_LOCK = threading.Lock()
 # Onde o recalculo esta agora. Serve para a pagina de espera parar de so
 # dizer "Calculando..." quando a fonte de dados trava: em 05/12/2026 o
 # Yahoo passou a responder 429 (limite de requisicoes) para o IP do Render
@@ -128,7 +138,7 @@ def _lote(simbolos, periodo):
     return saida
 
 
-def baixar(simbolos, periodo="2y"):
+def baixar(simbolos, periodo="2y", com_prazo=True):
     """Baixa OHLC diario em lotes. auto_adjust=False para bater com o Profit.
 
     Em lotes de 10, sequencial, por um motivo so: dar ao recalculo um ponto
@@ -139,10 +149,17 @@ def baixar(simbolos, periodo="2y"):
     O que ele garante e que um trecho travado custa 10 papeis e 75 segundos,
     nao o grupo inteiro e tempo indefinido.
     """
+    with BAIXA_LOCK:
+        return _baixar_lotes(simbolos, periodo, com_prazo)
+
+
+def _baixar_lotes(simbolos, periodo, com_prazo):
+    """Lotes em serie. So entra aqui com a trava de descarga na mao."""
     saida = {}
+    inicio = datetime.now(FUSO)
     for i in range(0, len(simbolos), LOTE):
-        if PROG["inicio"] and (datetime.now(FUSO) - PROG["inicio"]
-                               > timedelta(minutes=LIMITE_MIN)):
+        if com_prazo and (datetime.now(FUSO) - inicio
+                          > timedelta(minutes=LIMITE_MIN)):
             print(f"BAIXA prazo de {LIMITE_MIN} min estourou: segue com "
                   f"{len(saida)} de {len(simbolos)} papeis", flush=True)
             PROG["etapa"] = "prazo estourou, usando o que deu"
@@ -430,9 +447,11 @@ def garantir(forcar=False):
     pronto = fresco()
     if pronto and not CACHE["reserva"] and not forcar:
         return True
-    if CACHE["rodando"] or (em_espera() and not forcar):
-        return pronto
-    threading.Thread(target=atualizar, daemon=True).start()
+    with INICIO_LOCK:
+        if CACHE["rodando"] or (em_espera() and not forcar):
+            return pronto
+        CACHE["rodando"] = True
+        threading.Thread(target=atualizar, daemon=True).start()
     return pronto
 
 
@@ -757,12 +776,20 @@ def _rodar_backtest():
     """
     import traceback
     BT["rodando"] = True
+    # Espera o scanner terminar a primeira rodada. O backtest baixa 5 anos de
+    # 164 ativos e, se os dois descarregam juntos, o scanner e quem perde — e
+    # e o scanner que o Andre usa todo dia.
+    for _ in range(90):
+        if CACHE["dados"]:
+            break
+        _tempo.sleep(10)
     try:
         partes = []
         grupos = [("B3", tk.B3, ".SA", tk.B3_REF), ("EUA", tk.EUA, "", tk.EUA_REF)]
         for grupo, lista, sufixo, ref_sym in grupos:
             simbolos = [t + sufixo for t in lista]
-            baixados = baixar(list(dict.fromkeys(simbolos + [ref_sym])), periodo="5y")
+            baixados = baixar(list(dict.fromkeys(simbolos + [ref_sym])),
+                              periodo="5y", com_prazo=False)
             if ref_sym not in baixados:
                 print(f"BT sem referencia para {grupo}", flush=True)
                 continue
